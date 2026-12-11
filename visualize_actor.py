@@ -117,7 +117,7 @@ def get_state_traj(
         num_episodes=1,
         seed=0
 ) -> (TransitionForVisualization, MAPPOConfig):
-    model_artifact_name = f"artifacts/PPO_RNN_Runner_State:v{artifact_version}"
+    model_artifact_name = f"artifacts/PPO_RNN_Runner_State_v{artifact_version}"
     if Path(model_artifact_name).is_dir():
         # W&B does not store artifact metadata in the downloaded checkpoint
         # directory. Use the local config when the parameters are already
@@ -243,10 +243,10 @@ if __name__ == "__main__":
     artifact_version = "87"
 
     model_artifact_remote_name = (
-        f"newitch123-lab/JaxInforMARL/PPO_RNN_Runner_State:v{artifact_version}"
+        f"newitch123-lab/JaxInforMARL/PPO_RNN_Runner_State_v{artifact_version}"
     )
 
-    for seed in range(10):
+    for seed in range(3):
         traj_batch, config, env = get_state_traj(model_artifact_remote_name,
                                                  artifact_version,
                                                  num_episodes=1,
