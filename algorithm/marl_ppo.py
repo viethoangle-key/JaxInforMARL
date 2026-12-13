@@ -585,6 +585,10 @@ def _env_step(
         rng,
     )
 
+    # The Target debug view assumes one assigned landmark per robot.
+    if not config.testing or not config.env_config.env_kwargs.add_target_goal_to_nodes:
+        return runner_state, transition
+
     # =========== Debugging RL agent after the step ===========
     debug_lines = [
         "\n[DEBUG STEP {step}] (environment 0)",
@@ -690,8 +694,7 @@ def _env_step(
             values[f"action_vector_{agent_index}"] = list(action_vectors[action_id])
         print("\n".join(debug_lines).format(**values))
 
-    if config.testing:
-        jax.debug.callback(_print_debug_output, ordered=True, **debug_values)
+    jax.debug.callback(_print_debug_output, ordered=True, **debug_values)
     # =========== End debug ===========
 
     return runner_state, transition
@@ -872,6 +875,8 @@ def ppo_single_update(
         static_variables: StaticVariables,
         update_runner_state: UpdateStepRunnerState,
         unused,
+        *,
+        update_callback=None,
 ):
     (
         env,
@@ -1031,10 +1036,13 @@ def ppo_single_update(
         )
 
     metric["update_steps"] = update_steps
-    metric["actor_network"] = {
-        "actor_train_params": train_states.actor_train_state.params,
-    }
-    jax.experimental.io_callback(callback, None, metric)
+    if update_callback is not None:
+        jax.debug.callback(update_callback, update_steps)
+    else:
+        metric["actor_network"] = {
+            "actor_train_params": train_states.actor_train_state.params,
+        }
+        jax.experimental.io_callback(callback, None, metric)
     update_steps += 1
     actor_critic_train_states = ActorAndCriticTrainStates(*train_states)
     actor_critic_hidden_states = ActorAndCriticHiddenStates(*h_states)
@@ -1052,8 +1060,9 @@ def ppo_single_update(
     return UpdateStepRunnerState(runner_state, update_steps), metric
 
 
-def make_train(config: MAPPOConfig):
-    env = make_env_from_config(config)
+def make_train(config: MAPPOConfig, *, env=None, update_callback=None):
+    if env is None:
+        env = make_env_from_config(config)
 
     ppo_config = config.training_config.ppo_config
 
@@ -1170,7 +1179,7 @@ def make_train(config: MAPPOConfig):
             False,
         )
         ppo_single_update_with_static_args = partial(
-            ppo_single_update, update_step_static_args
+            ppo_single_update, update_step_static_args, update_callback=update_callback
         )
         runner_state, metric = jax.lax.scan(
             ppo_single_update_with_static_args,
@@ -1238,4 +1247,23 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # main()
+    # Test
+    
+    parser = argparse.ArgumentParser(description="Train MAPPO on JaxInforMARL.")
+    parser.add_argument(
+        "--paper-config",
+        action="store_true",
+        help="use the Target-environment configuration reported in the paper",
+    )
+    args = parser.parse_args()
+
+    config: MAPPOConfig = MAPPOConfig.create()
+    if args.paper_config:
+        config = with_paper_target_env(config)
+    assert (
+            config.training_config.num_envs > 1
+    ), "Number of environments must be greater than 1 for training"
+    env = make_env_from_config(config)
+    dict_config = config_to_dict(config)
+    print(dict_config)

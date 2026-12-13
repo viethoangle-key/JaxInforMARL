@@ -5,6 +5,7 @@ PPO_Runner_Checkpoint
 artifacts
 wandb
 saved_actor
+output
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

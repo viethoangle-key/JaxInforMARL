@@ -1,0 +1,45 @@
+"""Shared command-line options and results format for the coverage experiments."""
+import argparse
+import csv
+import json
+from pathlib import Path
+
+
+def coverage_parser(description):
+    parser = argparse.ArgumentParser(description=description)
+    scenario = parser.add_mutually_exclusive_group(required=True)
+    scenario.add_argument("--static-obs", action="store_true", help="evaluate on static obstacles")
+    scenario.add_argument("--dynamic-obs", action="store_true", help="evaluate with a scripted moving obstacle")
+    parser.add_argument("--coverage-max-steps", type=int, default=400)
+    parser.add_argument("--coverage-speed", type=float, default=0.15)
+    parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
+                        metavar=("WIDTH", "HEIGHT"))
+    parser.add_argument("--coverage-cell-resolution", type=float, default=0.8)
+    parser.add_argument("--coverage-sensing-radius", type=float, default=2.0)
+    parser.add_argument("--coverage-obstacle-density", type=float, default=0.10)
+    parser.add_argument("--coverage-min-obstacle-shapes", type=int, default=2)
+    return parser
+
+
+def coverage_env_kwargs(args):
+    return dict(
+        num_agents=3, max_steps=args.coverage_max_steps, agent_max_speed=args.coverage_speed,
+        agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-0.1,
+        arena_width=args.coverage_arena[0], arena_height=args.coverage_arena[1],
+        cell_resolution=args.coverage_cell_resolution, sensing_radius=args.coverage_sensing_radius,
+        obstacle_density=args.coverage_obstacle_density, min_obstacle_shapes=args.coverage_min_obstacle_shapes,
+    )
+
+
+def write_results(policy, args, rows):
+    settings = json.dumps(coverage_env_kwargs(args), sort_keys=True)
+    for row in rows:
+        row["settings"] = settings
+    output = Path("output") / ("dynamic-obs" if args.dynamic_obs else "static-obs")
+    output.mkdir(parents=True, exist_ok=True)
+    results = output / f"{policy}.csv"
+    with results.open("w", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    print(f"Results written to {results}")

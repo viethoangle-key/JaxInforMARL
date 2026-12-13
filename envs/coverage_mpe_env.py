@@ -1,0 +1,407 @@
+"""
+TODO:
+1. Uses human readable language to implement obstacle cell values (Line 108-148)
+2. Make sure entity type (`0` agent, `1` goal, `2` obstacle) (do we need obstacle = 2, and/or a goal for each N_NEAREST_UNEXPLORED?)
+
+
+SUMMARY:
+- Init looks fine, except these todos number 1 and 2
+- 
+"""
+
+from functools import partial
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from .spaces import Box
+from .target_mpe_env import GraphsTupleWithAgentIndex, TargetMPEEnvironment
+
+
+class CoverageState(NamedTuple):
+    entity_positions: jax.Array
+    entity_velocities: jax.Array
+    agent_communication_message: jax.Array
+    agent_visibility_radius: jax.Array
+    step: jax.Array
+    obstacle_cells: jax.Array
+    reachable: jax.Array
+    maps: jax.Array
+    covered: jax.Array
+    elapsed_seconds: jax.Array
+
+
+def neighbors(cell, shape, diagonal=False):
+    x, y = cell
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            if (dx or dy) and (diagonal or abs(dx) + abs(dy) == 1):
+                i, j = x + dx, y + dy
+                if 0 <= i < shape[0] and 0 <= j < shape[1]:
+                    yield i, j
+
+
+def segment_boxes(start, end, low, high, *, include_touches=True):
+    """Return entry fractions for every box intersected by each segment."""
+    delta = (end - start)[:, None]
+    parallel = delta == 0
+    inverse = 1 / jnp.where(parallel, 1, delta)
+    a, b = (low - start[:, None]) * inverse, (high - start[:, None]) * inverse
+    entry = jnp.where(parallel, -jnp.inf, jnp.minimum(a, b)).max(-1)
+    exit = jnp.where(parallel, jnp.inf, jnp.maximum(a, b)).min(-1)
+    # Collisions include contact. Coverage requires a segment inside the cell.
+    entry = jnp.maximum(entry, 0)
+    if include_touches:
+        outside = (parallel & ((start[:, None] < low) | (start[:, None] > high))).any(-1)
+        intersects = (exit >= entry) & (entry <= 1)
+    else:
+        outside = (parallel & ((start[:, None] < low) | (start[:, None] >= high))).any(-1)
+        intersects = jnp.minimum(exit, 1) > entry
+    return jnp.where(~outside & intersects, entry, jnp.inf)
+
+
+class CoverageMPEEnvironment(TargetMPEEnvironment):
+    OBSTACLE, UNSCANNED, VISITED, SCANNED = -1, 0, 1, 2
+    N_NEAREST_UNEXPLORED = 1
+    ROBOT_RADIUS = 0.05
+
+    def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
+                 sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
+                 moving=False, agent_previous_obs_stack_size=1, **kwargs):
+        if min(arena_width, arena_height, cell_resolution, sensing_radius) <= 0:
+            raise ValueError("Arena dimensions, cell resolution and sensing radius must be positive")
+        if agent_previous_obs_stack_size != 1:
+            raise ValueError("Coverage uses one observation frame")
+        kwargs.setdefault("agent_max_speed", 0.15)
+        kwargs.setdefault("agent_visibility_radius", [2.0])
+        kwargs.setdefault("add_self_edges_to_nodes", True)
+        kwargs.setdefault("collision_reward_coefficient", -5.0)
+        kwargs.setdefault("max_steps", 400)
+        kwargs["add_target_goal_to_nodes"] = False
+        super().__init__(**kwargs)
+        if self.entity_max_speed[0] <= 0 or self.max_steps <= 0:
+            raise ValueError("Coverage requires a positive speed cap and step limit")
+
+        # Pre-computes variables of cell coordinates and whether cells are neighbors
+        arena = np.array([arena_width, arena_height])
+        shape = tuple(np.ceil(arena / cell_resolution - 1e-8).astype(int))      # nx, ny = number of cells per dimensions
+        nx, ny = shape
+        if nx < self.num_agents or ny < 3 or min(arena - (np.array(shape) - 1) * cell_resolution) <= 2 * self.ROBOT_RADIUS:
+            raise ValueError("Grid needs room for the starts and cells wider than a robot")
+        self.arena = jnp.asarray(arena)
+        self.grid_shape = shape
+        self.cell_resolution = cell_resolution
+        self.sensing_radius = sensing_radius
+        self.moving = moving
+        indices = np.stack(np.indices(shape), axis=-1).reshape(-1, 2)   # indices = set of (x, y) cell positions
+        low = indices * cell_resolution
+        high = np.minimum(low + cell_resolution, arena)
+        self.cell_low, self.cell_high = jnp.asarray(low), jnp.asarray(high)     # cell_low, cell_high = (x_bottom, y_left); (x_top, y_right) in meters of all cells
+        self.centers = ((self.cell_low + self.cell_high) / 2).reshape(*shape, 2)    # centers = (x_center, y_center) in meters of all cells
+        self.cell_indices = jnp.asarray(indices)
+        separation = np.abs(indices[:, None] - indices)     # Shape (Num_cells, num_cells, 2), Entry [i, j] is the absolute difference in grid indices between cells i and j
+        self.adjacent = jnp.asarray(separation.sum(-1) == 1)    # Shape (Num_cells, num_cells). Entry [i, j] is True when those differences sum to 1, meaning the cells share an edge
+        centers = np.asarray(self.centers).reshape(-1, 2)
+
+        # Shape (Num_cells, num_cells). Entry [i, j] is True when the Euclidean distance between those cell centers is within sensing_radius.
+        self.scan_neighbors = jnp.asarray(np.linalg.norm(centers[:, None] - centers, axis=-1) <= sensing_radius) 
+
+        # Precompute possible placements for each shape size. Each reset samples placements afresh.
+        obstacle_count = round(len(indices) * obstacle_density)
+        if not 0 < obstacle_density < 1 or min_obstacle_shapes < 1 or obstacle_count < min_obstacle_shapes:
+            raise ValueError("Obstacle density must provide at least one cell per requested shape")
+        self.shape_sizes = [len(group) for group in np.array_split(np.arange(obstacle_count), min_obstacle_shapes)]
+        self.shape_groups = jnp.repeat(jnp.arange(min_obstacle_shapes), jnp.array(self.shape_sizes))
+        self.placements = []
+        fallback_cells = []
+        # Find one valid packing to bound retries for crowded configurations.
+        reserved = np.zeros(len(indices), bool)
+        reserved[indices[:, 1] == 0] = True
+        for size in self.shape_sizes:
+            # Build patterns of rectangles x*y = size, or L-shapes with only two edges and 1 shared corner (x+y-1=size)
+            patterns = []
+            for x in range(1, size + 1):        # rectangle
+                if size % x == 0:
+                    patterns.append(np.array(list(np.ndindex(x, size // x))))
+            for x in range(2, size):            # L-shape
+                y = size - x + 1
+                corner = np.array([(i, 0) for i in range(x)] + [(0, j) for j in range(1, y)])
+                patterns.extend(corner * flip - (corner * flip).min(0)
+                                for flip in [(1, 1), (-1, 1), (1, -1), (-1, -1)])
+            placements = [pattern + origin for pattern in patterns for origin in indices
+                          if np.all(pattern.max(0) + origin < shape)]
+            if not placements:
+                raise ValueError("An obstacle shape cannot fit in the arena")
+            placements = np.asarray(placements)
+            flat = placements[..., 0] * ny + placements[..., 1]
+            separation = np.abs(placements[:, :, None] - indices)
+            exclusion = (separation.sum(-1) <= 1).any(1)
+            feasible = np.flatnonzero(~reserved[flat].any(1))
+            if not feasible.size:
+                raise ValueError("Cannot fit the requested separated obstacle shapes with room for robots")
+            choice = feasible[0]
+            reserved |= exclusion[choice]
+            fallback_cells.extend(flat[choice])
+            self.placements.append((jnp.asarray(flat), jnp.asarray(exclusion)))
+        self.fallback_cells = jnp.asarray(fallback_cells)
+        self.start_groups = jnp.asarray([
+            np.arange(x, x + self.num_agents) * ny + y
+            for x in range(nx - self.num_agents + 1) for y in range(ny)
+        ])
+
+        # Initialise agents, and other entities as all obstacle cells
+        self.num_landmarks = obstacle_count
+        self.num_entities = self.num_agents + obstacle_count
+        self.landmark_indices = jnp.arange(self.num_agents, self.num_entities)
+        self.entity_indices = jnp.arange(self.num_entities)
+        self.landmark_entity_type = jnp.ones(obstacle_count)
+        self.entity_mass = jnp.ones(self.num_entities)
+        self.entity_radius = jnp.concatenate([self.entity_radius[:self.num_agents], jnp.zeros(obstacle_count)])
+        self.entity_max_speed = jnp.concatenate([self.entity_max_speed[:self.num_agents], jnp.zeros(obstacle_count)])
+        self.is_moveable = self.can_entity_collide = self.entity_indices < self.num_agents
+        self.observation_spaces = {label: Box(-jnp.inf, jnp.inf, (4 + 2 * self.N_NEAREST_UNEXPLORED,))
+                                   for label in self.agent_labels}
+
+    def cells(self, positions):
+        return jnp.clip((positions / self.cell_resolution).astype(int), 0, jnp.array(self.grid_shape) - 1)
+
+    def flat_cells(self, positions):
+        cells = self.cells(positions)
+        return cells[..., 0] * self.grid_shape[1] + cells[..., 1]
+
+    def obstacle_boxes(self, state):
+        return jnp.stack([self.cell_low[state.obstacle_cells], self.cell_high[state.obstacle_cells]], axis=1)
+
+    def move_obstacles(self, state):
+        # Translate the final shape by one cell periodically, only into unoccupied space.
+        if not self.moving:
+            return state.obstacle_cells
+        size = self.shape_sizes[-1]
+        cells = self.cell_indices[state.obstacle_cells[-size:]]
+        direction = jnp.where(((state.step + 1) // 50) % 4 < 2, 1, -1)
+        moved = cells + jnp.array([direction, 0])
+        valid = ((moved >= 0) & (moved < jnp.array(self.grid_shape))).all()
+        moved = jnp.clip(moved, 0, jnp.array(self.grid_shape) - 1)
+        flat = moved[:, 0] * self.grid_shape[1] + moved[:, 1]
+        static = state.obstacle_cells[:-size]
+        robots = state.entity_positions[:self.num_agents, None]
+        distance = jnp.maximum(self.cell_low[flat] - robots, robots - self.cell_high[flat])
+        clear = (distance.max(-1) > self.ROBOT_RADIUS).all()
+        valid &= clear & ~(flat[:, None] == static).any() & ((state.step + 1) % 50 == 0)
+        return state.obstacle_cells.at[-size:].set(jnp.where(valid, flat, state.obstacle_cells[-size:]))
+    # CHECKPOINT: Read update_maps next
+    def update_maps(self, state, previous_positions):
+        # Visit each cell on the actual path and scan around every such cell center.
+        positions = state.entity_positions[:self.num_agents]
+        occupied = jnp.zeros(self.cell_low.shape[0], bool).at[state.obstacle_cells].set(True)
+        visited = jnp.isfinite(segment_boxes(previous_positions, positions, self.cell_low, self.cell_high,
+                                            include_touches=False))
+        visited = visited.at[self.agent_indices, self.flat_cells(previous_positions)].set(True)
+        visited = visited.at[self.agent_indices, self.flat_cells(positions)].set(True)
+        visited &= ~occupied
+        scanned = (visited.astype(jnp.int32) @ self.scan_neighbors.astype(jnp.int32)) > 0
+        maps = jnp.where(scanned & (state.maps != self.VISITED), self.SCANNED, state.maps)
+        maps = jnp.where(scanned & occupied, self.OBSTACLE, maps)
+        maps = jnp.where(visited, self.VISITED, maps)
+        maps = self.exchange_maps(positions, state.agent_visibility_radius, maps)
+        maps = jnp.where(scanned & occupied, self.OBSTACLE, maps)
+        return state._replace(maps=maps, covered=state.covered | (visited.any(0) & state.reachable))
+
+    def exchange_maps(self, positions, radii, maps):
+        # Apply Eq. 37 to each direct peer's pre-exchange map.
+        in_range = jnp.linalg.norm(positions[:, None] - positions, axis=-1) < radii[:, None]
+
+        def merge(peer, local):
+            incoming = maps[peer]
+            adopt = (((incoming != self.UNSCANNED) & (local == self.UNSCANNED))
+                     | ((incoming > 0) & ((local == self.OBSTACLE) | (local == self.SCANNED))))
+            return jnp.where(adopt & in_range[:, peer, None], incoming, local)
+
+        return jax.lax.fori_loop(0, self.num_agents, merge, maps)
+
+    def get_observation(self, state):
+        # Use absolute XY and velocity, with the nearest still-unvisited cell center.
+        positions = state.entity_positions[:self.num_agents]
+        centers = self.centers.reshape(-1, 2)
+        candidates = (state.maps == self.UNSCANNED) | (state.maps == self.SCANNED)
+        distance = jnp.linalg.norm(positions[:, None] - centers, axis=-1)
+        scores, indices = jax.lax.top_k(jnp.where(candidates, -distance, -jnp.inf), self.N_NEAREST_UNEXPLORED)
+        goals = jnp.where(jnp.isfinite(scores[..., None]), centers[indices], positions[:, None])
+        obs = jnp.concatenate([positions, state.entity_velocities[:self.num_agents],
+                               goals.reshape(self.num_agents, -1)], axis=-1)
+        return {label: obs[i] for i, label in enumerate(self.agent_labels)}
+
+    def get_graph(self, state):
+        # Connect in-range robot and obstacle-cell nodes to each receiving robot.
+        positions, velocities = state.entity_positions, state.entity_velocities
+        relative_xy = positions[None] - positions[:self.num_agents, None]
+        relative_velocity = velocities[None] - velocities[:self.num_agents, None]
+        vectors = jnp.stack([relative_xy, relative_velocity], axis=-2)
+        entity_type = jnp.concatenate([self.agent_entity_type, self.landmark_entity_type])
+        distances = jnp.linalg.norm(relative_xy, axis=-1)
+        visible = distances <= state.agent_visibility_radius[:, None]
+        if not self.add_self_edges_to_nodes:
+            visible = visible.at[self.agent_indices, self.agent_indices].set(False)
+        receivers, senders = jnp.nonzero(
+            visible, size=self.num_agents * self.num_entities, fill_value=-1)
+        edges = jnp.where(receivers >= 0, distances[receivers, senders], 0.0)
+        if self.add_self_edges_to_nodes:
+            receivers = jnp.concatenate([self.landmark_indices, receivers])
+            senders = jnp.concatenate([self.landmark_indices, senders])
+            edges = jnp.concatenate([jnp.zeros(self.num_landmarks), edges])
+        return {
+            label: GraphsTupleWithAgentIndex(
+                equivariant_nodes=vectors[i, :, None], non_equivariant_nodes=entity_type[:, None, None],
+                edges=edges[:, None], receivers=receivers, senders=senders, globals=None,
+                n_node=jnp.array([self.num_entities]), n_edge=jnp.array([len(edges)]),
+                agent_indices=jnp.asarray(i),
+            )
+            for i, label in enumerate(self.agent_labels)
+        }
+
+    @partial(jax.jit, static_argnums=0)
+    def reset(self, key, initial_agent_communication_message, initial_entity_position):
+        return self.reset_layout(key)
+
+    def reset_layout(self, key):
+        # Sample nearby starts first, then place each shape outside the reserved cells.
+        def sample(result):
+            key, starts, obstacles, packed = result
+            key, start_key, shape_key = jax.random.split(key, 3)
+            candidate_starts = self.start_groups[jax.random.randint(start_key, (), 0, len(self.start_groups))]
+            reserved = jnp.zeros(self.cell_low.shape[0], bool).at[candidate_starts].set(True)
+            chosen = []
+            valid = jnp.bool_(True)
+            for (placements, exclusion), draw in zip(self.placements, jax.random.split(shape_key, len(self.placements))):
+                available = ~reserved[placements].any(-1)
+                index = jnp.argmax(jnp.where(available, jax.random.uniform(draw, available.shape), -1))
+                chosen.append(placements[index])
+                reserved |= exclusion[index]
+                valid &= available.any()
+            return (key, jnp.where(packed, starts, candidate_starts),
+                    jnp.where(packed, obstacles, jnp.concatenate(chosen)), packed | valid)
+
+        # Stop as soon as a random packing succeeds. The fallback has a free bottom row.
+        fallback_starts = self.start_groups[0]
+        def retry(result):
+            attempt, carry = result
+            return attempt + 1, sample(carry)
+
+        _, (_, starts, obstacles, packed) = jax.lax.while_loop(
+            lambda result: (result[0] < 64) & ~result[1][-1], retry,
+            (0, (key, fallback_starts, self.fallback_cells, jnp.bool_(False))),
+        )
+        starts = jnp.where(packed, starts, fallback_starts)
+        obstacles = jnp.where(packed, obstacles, self.fallback_cells)
+
+        # The moving shape does not remove cells from the reachable coverage target.
+        static = obstacles[:-self.shape_sizes[-1]] if self.moving else obstacles
+        free = jnp.ones(self.cell_low.shape[0], bool).at[static].set(False)
+        reachable = jnp.zeros_like(free).at[starts].set(True)
+        def expand(reached):
+            return reached | (free & (self.adjacent & reached[None]).any(-1))
+
+        reachable = jax.lax.while_loop(lambda reached: (expand(reached) != reached).any(), expand, reachable)
+        centers = self.centers.reshape(-1, 2)
+        positions = centers[jnp.concatenate([starts, obstacles])]
+        state = CoverageState(
+            positions, jnp.zeros_like(positions), jnp.array([]),
+            jnp.broadcast_to(self.agent_visibility_radius, (self.num_agents,)),
+            jnp.int32(0), obstacles, reachable,
+            jnp.zeros((self.num_agents, len(free)), jnp.int32), jnp.zeros_like(free), jnp.float32(0),
+        )
+        state = self.update_maps(state, positions[:self.num_agents])
+        return self.get_observation(state), self.get_graph(state), state
+
+    def _step(self, key, state, actions):
+        # RL converts its discrete action into a velocity with the inherited integrator.
+        controls = self._discrete_action_by_label_to_control_input(actions)
+        _, velocities = self._double_integrator_dynamics(
+            key, state, controls, jnp.zeros(self.num_agents, bool))
+        return self._advance(state, velocities[:self.num_agents])
+
+    def step_policy(self, key, state, action, *, velocity_control=False):
+        # FS commands velocity directly. RL still provides one action ID per robot.
+        if velocity_control:
+            speed = jnp.linalg.norm(action, axis=-1, keepdims=True)
+            speed_cap = self.entity_max_speed[:self.num_agents, None]
+            return self._advance(state, action / jnp.maximum(1, speed / speed_cap))
+        return self._step(key, state, {
+            label: action[i:i + 1] for i, label in enumerate(self.agent_labels)
+        })
+
+    def _advance(self, state, velocity):
+        # Move obstacles before applying either policy's velocity.
+        obstacle_cells = self.move_obstacles(state)
+        landmarks = self.centers.reshape(-1, 2)[obstacle_cells]
+        old = state.entity_positions[:self.num_agents]
+        displacement = jnp.clip(velocity * self.dt, self.ROBOT_RADIUS - old,
+                                self.arena - self.ROBOT_RADIUS - old)
+        proposed = old + displacement
+
+        # Count every obstacle shape intersected by the proposal, and stop before the first hit.
+        radius = self.ROBOT_RADIUS
+        hits = segment_boxes(old, proposed, self.cell_low[obstacle_cells] - radius,
+                             self.cell_high[obstacle_cells] + radius)
+        shape_hits = (jnp.isfinite(hits)[..., None] &
+                      (self.shape_groups[:, None] == jnp.arange(len(self.shape_sizes)))).any(1)
+        obstacle_hits = shape_hits.sum(-1)
+        fraction = jnp.clip(hits.min(-1) - 1e-4, 0, 1)
+        traveled = displacement * fraction[:, None]
+        positions = old + traveled
+        # Measure the clipped displacement before adding it to absolute XY.
+        distances = jnp.linalg.norm(jnp.where(positions != old, traveled, 0), axis=-1)
+        speed = jnp.linalg.norm(velocity, axis=-1)
+        elapsed = jnp.max(distances / jnp.where(speed > 0, speed, 1))
+        actual_velocity = jnp.where((fraction < 1)[:, None], 0, velocity)
+
+        # Update coverage from executed paths and issue the shared coverage reward with per-robot penalties.
+        state_next = state._replace(
+            entity_positions=jnp.concatenate([positions, landmarks]),
+            entity_velocities=jnp.concatenate([actual_velocity, jnp.zeros_like(landmarks)]),
+            obstacle_cells=obstacle_cells, step=state.step + 1,
+            elapsed_seconds=state.elapsed_seconds + elapsed,
+        )
+        state_next = self.update_maps(state_next, old)
+        new_cells = (state_next.covered & ~state.covered).sum()
+        rewards = new_cells + self.collision_reward_coefficient * obstacle_hits
+        done = jnp.all(state_next.covered | ~state_next.reachable) | (state_next.step >= self.max_steps)
+        return (self.get_observation(state_next), self.get_graph(state_next), state_next,
+                {label: rewards[i] for i, label in enumerate(self.agent_labels)},
+                dict.fromkeys([*self.agent_labels, "__all__"], done), {"collisions": obstacle_hits})
+
+
+def evaluate_coverage(env, make_policy, *, velocity_control=False):
+    """Evaluate on reproducible random layouts drawn independently of training."""
+    @jax.jit
+    def step(key, state, action):
+        _, _, state, _, done, info = env.step_policy(
+            key, state, action, velocity_control=velocity_control)
+        return state, done["__all__"], info["collisions"].sum()
+
+    # Share evaluation keys between policies so the comparison uses the same worlds.
+    scenario = "dynamic" if env.moving else "static"
+    reset = jax.jit(env.reset_layout)
+    rows = []
+    for layout in range(1 if env.moving else 4):
+        _, _, state = reset(jax.random.fold_in(jax.random.PRNGKey(901), layout))
+        keys = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(902), layout), env.max_steps)
+        reachable = int(state.reachable.sum())
+        actions = make_policy()
+        collisions = 0
+
+        # Accumulate collision events and use the distance-based clock from the environment.
+        for key in keys:
+            state, done, hits = step(key, state, actions(state))
+            collisions += int(hits)
+            if done:
+                break
+        covered = int(state.covered.sum())
+        elapsed = round(float(state.elapsed_seconds), 6)
+        complete = covered == reachable
+        rows.append(dict(scenario=scenario, layout=layout, completed=complete,
+                         seconds_to_full=elapsed if complete else None, elapsed_seconds=elapsed,
+                         collisions=collisions, covered=covered, reachable=reachable))
+    return rows
