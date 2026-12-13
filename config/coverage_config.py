@@ -10,7 +10,7 @@ def coverage_parser(description):
     scenario = parser.add_mutually_exclusive_group(required=True)
     scenario.add_argument("--static-obs", action="store_true", help="evaluate on static obstacles")
     scenario.add_argument("--dynamic-obs", action="store_true", help="evaluate with a scripted moving obstacle")
-    parser.add_argument("--coverage-max-steps", type=int, default=400)
+    parser.add_argument("--coverage-max-steps", type=int, default=2000)
     parser.add_argument("--coverage-speed", type=float, default=0.15)
     parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
                         metavar=("WIDTH", "HEIGHT"))

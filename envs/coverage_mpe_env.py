@@ -221,14 +221,20 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
         return jax.lax.fori_loop(0, self.num_agents, merge, maps)
 
-    def get_observation(self, state):
-        # Use absolute XY and velocity, with the nearest still-unvisited cell center.
+    def nearest_unexplored(self, state):
+        # Use the same target selection for observations and rewards.
         positions = state.entity_positions[:self.num_agents]
         centers = self.centers.reshape(-1, 2)
         candidates = (state.maps == self.UNSCANNED) | (state.maps == self.SCANNED)
         distance = jnp.linalg.norm(positions[:, None] - centers, axis=-1)
         scores, indices = jax.lax.top_k(jnp.where(candidates, -distance, -jnp.inf), self.N_NEAREST_UNEXPLORED)
-        goals = jnp.where(jnp.isfinite(scores[..., None]), centers[indices], positions[:, None])
+        return indices, jnp.isfinite(scores)
+
+    def get_observation(self, state):
+        # Use absolute XY and velocity, with the nearest still-unvisited cell center.
+        positions = state.entity_positions[:self.num_agents]
+        indices, valid = self.nearest_unexplored(state)
+        goals = jnp.where(valid[..., None], self.centers.reshape(-1, 2)[indices], positions[:, None])
         obs = jnp.concatenate([positions, state.entity_velocities[:self.num_agents],
                                goals.reshape(self.num_agents, -1)], axis=-1)
         return {label: obs[i] for i, label in enumerate(self.agent_labels)}
@@ -366,7 +372,18 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         )
         state_next = self.update_maps(state_next, old)
         new_cells = (state_next.covered & ~state.covered).sum()
-        rewards = new_cells + self.collision_reward_coefficient * obstacle_hits
+
+        # Award one bonus for reaching any pre-step target. Otherwise score the closest one.
+        goals, valid = self.nearest_unexplored(state)
+        goal_centers = self.centers.reshape(-1, 2)[goals]
+        distances = jnp.linalg.norm(positions[:, None] - goal_centers, axis=-1)
+        has_goal = valid.any(axis=-1)
+        distance = jnp.where(has_goal, jnp.where(valid, distances, jnp.inf).min(axis=-1), 0)
+        reached = (valid & (goals == self.flat_cells(positions)[:, None])).any(axis=-1)
+        goal_reward = jnp.where(reached, self.one_time_death_reward,
+                                -self.distance_to_goal_reward_coefficient * distance)
+        team_goal_reward = goal_reward.sum()
+        rewards = new_cells + team_goal_reward + self.collision_reward_coefficient * obstacle_hits
         done = jnp.all(state_next.covered | ~state_next.reachable) | (state_next.step >= self.max_steps)
         return (self.get_observation(state_next), self.get_graph(state_next), state_next,
                 {label: rewards[i] for i, label in enumerate(self.agent_labels)},

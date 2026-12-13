@@ -1,4 +1,17 @@
 """Save one coverage rollout as a GIF using the environment's existing outputs."""
+# Run from the repository root.
+# FS: python3 algorithm/visualize_coverage.py --static-obs --output output/coverage-fs.gif
+# RL: python3 algorithm/visualize_coverage.py --static-obs \
+#       --checkpoint saved_actor/<run-name>/PPO_Runner_Checkpoint_final \
+#       --output output/coverage-rl.gif
+# Replace <run-name> with your run directory name. For a remote W&B run:
+#   python3 algorithm/visualize_coverage.py --static-obs \
+#       --wandb-artifact ENTITY/PROJECT/PPO_RNN_Runner_State:vN
+# Downloads are cached in artifacts/. Pass --checkpoint to use a different
+# local directory. An existing checkpoint directory takes precedence.
+# Use --dynamic-obs for moving obstacles. For RL, match the checkpoint's
+# arena and sensing settings. The GIF shows a fresh rollout of the saved actor.
+
 import sys
 from pathlib import Path
 
@@ -20,7 +33,8 @@ from envs.coverage_mpe_env import CoverageMPEEnvironment
 
 def main():
     parser = coverage_parser(__doc__)
-    parser.add_argument("--checkpoint", type=Path, help="local coverage actor checkpoint (default policy: FS)")
+    parser.add_argument("--checkpoint", type=Path, help="local checkpoint or download destination")
+    parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
     parser.add_argument("--frame-stride", type=int, default=20)
     parser.add_argument("--output", type=Path, default=Path("output/coverage.gif"))
@@ -32,9 +46,25 @@ def main():
     env = CoverageMPEEnvironment(moving=args.dynamic_obs, **env_kwargs)
     if args.layout < 0:
         parser.error("--layout must be nonnegative")
-    if args.checkpoint is None:
+    # Use FS when neither a local checkpoint nor an artifact was requested.
+    checkpoint = args.checkpoint
+    if checkpoint is None and args.wandb_artifact:
+        name = args.wandb_artifact.replace("/", "_").replace(":", "_")
+        checkpoint = Path("artifacts") / name
+    if checkpoint is None:
         actions = FrontierSearch(env).actions
     else:
+        # Restore locally when possible, and download only a missing checkpoint.
+        if not checkpoint.exists():
+            if not args.wandb_artifact:
+                parser.error(f"checkpoint not found: {checkpoint}. Supply --wandb-artifact to download it.")
+            import wandb
+
+            artifact = wandb.Api().artifact(args.wandb_artifact, type="model")
+            checkpoint = Path(artifact.download(root=str(checkpoint.resolve())))
+        if not checkpoint.is_dir():
+            parser.error(f"checkpoint must be a directory: {checkpoint}")
+
         from orbax.checkpoint import PyTreeCheckpointer
 
         from algorithm.coverage_ppo import make_actor_policy
@@ -46,13 +76,13 @@ def main():
         )
         config = MAPPOConfig.create(EnvConfig("CoverageMPEEnvironment", kwargs))
         with PyTreeCheckpointer() as checkpointer:
-            params = checkpointer.restore(str(args.checkpoint.resolve()))["actor_train_params"]
+            params = checkpointer.restore(str(checkpoint.resolve()))["actor_train_params"]
         actions = make_actor_policy(config, params, env)()
 
     # Use the same policy-specific input path as the benchmark.
     @jax.jit
     def step(key, state, action):
-        return env.step_policy(key, state, action, velocity_control=args.checkpoint is None)
+        return env.step_policy(key, state, action, velocity_control=checkpoint is None)
 
     # Match the benchmark's layout and motion keys.
     obs, graph, state = jax.jit(env.reset_layout)(jax.random.fold_in(jax.random.PRNGKey(901), args.layout))
@@ -94,7 +124,7 @@ def main():
     # Record the first state, sampled steps, and the terminal state.
     args.output.parent.mkdir(parents=True, exist_ok=True)
     collisions = 0
-    writer = PillowWriter(fps=10)
+    writer = PillowWriter(fps=2)
     with writer.saving(fig, str(args.output), dpi=100):
         draw(0, collisions)
         writer.grab_frame()

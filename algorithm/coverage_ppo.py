@@ -67,7 +67,7 @@ def main():
     config = MAPPOConfig.create(
         EnvConfig("CoverageMPEEnvironment", ppo_env_kwargs),
         training,
-        wandb_config=WandbConfig(name=f"coverage-{uuid4().hex[:8]}", mode="offline"),
+        wandb_config=WandbConfig(name=f"coverage-{uuid4().hex[:8]}", mode="online"),
     )
     static_env = CoverageMPEEnvironment(**env_kwargs)
     env = LogWrapper(MPEWorldStateWrapper(static_env))
