@@ -7,6 +7,8 @@ TODO:
 SUMMARY:
 - Init looks fine, except these todos number 1 and 2
 - Could test scaling from small to large environments:
+Smaller: ROBOT_RADIUS=0.001, python3 algorithm/visualize_coverage.py --coverage-arena 0.05 0.05 --coverage-max-steps 25 --coverage-cell-resolution 0.01 --static-obs
+Reached episode reward > 0, step reward > 0 at step 8, 8 respectively
 Small: ROBOT_RADIUS = 0.01, python3 algorithm/visualize_coverage.py --coverage-arena 0.5 0.5 --coverage-max-steps 100 --coverage-cell-resolution 0.1 --static-obs
 Reached episode reward > 0, step reward > 0 at step 99, 91 respectively
 Large: ROBOT_RADIUS = 0.05, python3 algorithm/visualize_coverage.py --coverage-arena 5.4 6.0 --coverage-max-steps 2000 --coverage-cell-resolution 0.15 --static-obs
@@ -69,7 +71,7 @@ def segment_boxes(start, end, low, high, *, include_touches=True):
 class CoverageMPEEnvironment(TargetMPEEnvironment):
     OBSTACLE, UNSCANNED, VISITED, SCANNED = -1, 0, 1, 2
     N_NEAREST_UNEXPLORED = 1
-    ROBOT_RADIUS = 0.01
+    ROBOT_RADIUS = 0.001
     ONE_TIME_DEATH_REWARD = 5.0
     REMAINING_CELL_PENALTY = 5.0 #0.1 for cell_penalty * remaining, try 5.0 for cell_penalty * remaining / total. It reaches positive at late episodes for both small and large env, makes it more scalable
 
