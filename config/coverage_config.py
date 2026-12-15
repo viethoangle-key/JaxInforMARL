@@ -12,6 +12,7 @@ def coverage_parser(description):
     scenario.add_argument("--dynamic-obs", action="store_true", help="evaluate with a scripted moving obstacle")
     parser.add_argument("--coverage-max-steps", type=int, default=2000)
     parser.add_argument("--coverage-speed", type=float, default=0.15)
+    parser.add_argument("--coverage-robot-radius", type=float, default=0.01)
     parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
                         metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--coverage-cell-resolution", type=float, default=0.8)
@@ -24,7 +25,8 @@ def coverage_parser(description):
 def coverage_env_kwargs(args):
     return dict(
         num_agents=3, max_steps=args.coverage_max_steps, agent_max_speed=args.coverage_speed,
-        agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-0.1,
+        robot_radius=args.coverage_robot_radius,
+        agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-5.0,
         arena_width=args.coverage_arena[0], arena_height=args.coverage_arena[1],
         cell_resolution=args.coverage_cell_resolution, sensing_radius=args.coverage_sensing_radius,
         obstacle_density=args.coverage_obstacle_density, min_obstacle_shapes=args.coverage_min_obstacle_shapes,

@@ -7,9 +7,11 @@ TODO:
 SUMMARY:
 - Init looks fine, except these todos number 1 and 2
 - Could test scaling from small to large environments:
-Smaller: ROBOT_RADIUS=0.001, python3 algorithm/visualize_coverage.py --coverage-arena 0.05 0.05 --coverage-max-steps 25 --coverage-cell-resolution 0.01 --static-obs
+Smaller: python3 algorithm/visualize_coverage.py --coverage-arena 0.05 0.05 --coverage-max-steps 25 --coverage-cell-resolution 0.01 --coverage-robot-radius 0.001 --static-obs
 Reached episode reward > 0, step reward > 0 at step 8, 8 respectively
-Small: ROBOT_RADIUS = 0.01, python3 algorithm/visualize_coverage.py --coverage-arena 0.5 0.5 --coverage-max-steps 100 --coverage-cell-resolution 0.1 --static-obs
+Medium-small (B): python3 algorithm/visualize_coverage.py --coverage-arena 0.25 0.25 --coverage-max-steps 100 --coverage-cell-resolution 0.05 --coverage-robot-radius 0.005 --static-obs
+Reached episode reward > 0, step reward > 0 at step 40, 36 respectively
+Small: python3 algorithm/visualize_coverage.py --coverage-arena 0.5 0.5 --coverage-max-steps 100 --coverage-cell-resolution 0.1 --coverage-robot-radius 0.01 --static-obs
 Reached episode reward > 0, step reward > 0 at step 99, 91 respectively
 Large: ROBOT_RADIUS = 0.05, python3 algorithm/visualize_coverage.py --coverage-arena 5.4 6.0 --coverage-max-steps 2000 --coverage-cell-resolution 0.15 --static-obs
 Reached episode reward > 0, step reward > 0 at step 1479, 1318 respectively
@@ -37,6 +39,8 @@ class CoverageState(NamedTuple):
     maps: jax.Array
     covered: jax.Array
     elapsed_seconds: jax.Array
+    completion_step: jax.Array
+    episode_collisions: jax.Array
 
 
 def neighbors(cell, shape, diagonal=False):
@@ -71,14 +75,16 @@ def segment_boxes(start, end, low, high, *, include_touches=True):
 class CoverageMPEEnvironment(TargetMPEEnvironment):
     OBSTACLE, UNSCANNED, VISITED, SCANNED = -1, 0, 1, 2
     N_NEAREST_UNEXPLORED = 1
-    ROBOT_RADIUS = 0.001
     ONE_TIME_DEATH_REWARD = 5.0
     REMAINING_CELL_PENALTY = 5.0 #0.1 for cell_penalty * remaining, try 5.0 for cell_penalty * remaining / total. It reaches positive at late episodes for both small and large env, makes it more scalable
 
     def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
-                 moving=False, agent_previous_obs_stack_size=1, debug=False, **kwargs):
+                 moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001, **kwargs):
         self.debug = debug
+        if robot_radius <= 0:
+            raise ValueError("Robot radius must be positive")
+        self.ROBOT_RADIUS = robot_radius
         if min(arena_width, arena_height, cell_resolution, sensing_radius) <= 0:
             raise ValueError("Arena dimensions, cell resolution and sensing radius must be positive")
         if agent_previous_obs_stack_size != 1:
@@ -170,7 +176,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         self.entity_indices = jnp.arange(self.num_entities)
         self.landmark_entity_type = jnp.ones(obstacle_count)
         self.entity_mass = jnp.ones(self.num_entities)
-        self.entity_radius = jnp.concatenate([self.entity_radius[:self.num_agents], jnp.zeros(obstacle_count)])
+        self.entity_radius = jnp.where(self.entity_indices < self.num_agents, self.ROBOT_RADIUS, 0.0)
         self.entity_max_speed = jnp.concatenate([self.entity_max_speed[:self.num_agents], jnp.zeros(obstacle_count)])
         self.is_moveable = self.can_entity_collide = self.entity_indices < self.num_agents
         self.observation_spaces = {label: Box(-jnp.inf, jnp.inf, (4 + 2 * self.N_NEAREST_UNEXPLORED,))
@@ -343,9 +349,23 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             jnp.broadcast_to(self.agent_visibility_radius, (self.num_agents,)),
             jnp.int32(0), obstacles, reachable,
             jnp.zeros((self.num_agents, len(free)), jnp.int32), jnp.zeros_like(free), jnp.float32(0),
+            jnp.int32(-1), jnp.int32(0),
         )
         state = self.update_maps(state, positions[:self.num_agents])
         return self.get_observation(state), self.get_graph(state), state
+
+    def _get_collision_force(self, entity_a, entity_b, state):
+        # Only robots use contact forces. Obstacles are handled by segment intersections.
+        robots = (entity_a < self.num_agents) & (entity_b < self.num_agents)
+        delta = state.entity_positions[entity_a] - state.entity_positions[entity_b]
+        distance = jnp.linalg.norm(delta)
+        overlap = self.entity_radius[entity_a] + self.entity_radius[entity_b] - distance
+        penetration = self.contact_margin * jnp.logaddexp(0, overlap / self.contact_margin)
+
+        # Coincident robots have no defined contact direction.
+        direction = delta / jnp.where(distance > 0, distance, 1.0)
+        force = jnp.where(robots, self.contact_force * direction * penetration, 0.0)
+        return jnp.stack([force, -force])
 
     def _step(self, key, state, actions):
         # RL converts its discrete action into a velocity with the inherited integrator.
@@ -422,11 +442,30 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             jax.debug.callback(print_goal_debug, state_next.step, reached, distance, coverage_reward,
                                remaining, obstacle_hits, rewards)
 
+        # Preserve first completion and team obstacle hits across PPO rollouts.
+        first = (remaining == 0) & (state.completion_step < 0)
+        state_next = state_next._replace(
+            completion_step=jnp.where(first, state_next.step, state.completion_step),
+            episode_collisions=state.episode_collisions + obstacle_hits.sum(dtype=jnp.int32),
+        )
+
+        # PPO expects one entry per robot, including for shared team metrics.
+        distances = jnp.linalg.norm(positions[:, None] - positions, axis=-1)
+        nearest = jnp.where(jnp.eye(self.num_agents, dtype=bool), jnp.inf, distances).min(axis=1)
+        info = dict(
+            collisions=obstacle_hits,
+            min_robot_distance=nearest,
+            remaining_cells=jnp.full_like(obstacle_hits, remaining),
+            coverage_fraction=jnp.full((self.num_agents,), 1 - remaining / state.reachable.sum()),
+            completion_step=jnp.full_like(obstacle_hits, state_next.completion_step),
+            episode_collisions=jnp.full_like(obstacle_hits, state_next.episode_collisions),
+        )
+
         # Keep robots active after full coverage until the episode times out.
         done = state_next.step >= self.max_steps
         return (self.get_observation(state_next), self.get_graph(state_next), state_next,
                 {label: rewards[i] for i, label in enumerate(self.agent_labels)},
-                dict.fromkeys([*self.agent_labels, "__all__"], done), {"collisions": obstacle_hits})
+                dict.fromkeys([*self.agent_labels, "__all__"], done), info)
 
 
 def evaluate_coverage(env, make_policy, *, velocity_control=False):

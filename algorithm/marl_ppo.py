@@ -812,6 +812,10 @@ def _update_epoch(
             "approx_kl": actor_loss[1][3],
             "clip_frac": actor_loss[1][4],
         }
+        if "coverage_fraction" in traj_batch.info:
+            # Measure gradients before optimizer clipping.
+            loss_info["actor_grad_norm"] = optax.global_norm(actor_grads)
+            loss_info["critic_grad_norm"] = optax.global_norm(critic_grads)
 
         return (
             ActorAndCriticTrainStates(actor_train_state, critic_train_state),
@@ -986,6 +990,10 @@ def ppo_single_update(
     )
     loss_info["ratio_0"] = loss_info["ratio"].at[0, 0].get()
     loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
+    if "coverage_fraction" in traj_batch.info:
+        # Compare rollout value predictions with their GAE targets.
+        variance = jnp.var(targets)
+        loss_info["explained_variance"] = 1 - jnp.var(targets - traj_batch.value) / jnp.maximum(variance, 1e-8)
 
     train_states = update_state.network_train_states
     metric = traj_batch.info
@@ -1025,6 +1033,19 @@ def ppo_single_update(
         print(
             f"progress: {progress:.4f}% ; update step: {update_steps}/{config.derived_values.num_updates}"
         )
+        # Count each finished team once, including episodes spanning updates.
+        if "coverage_fraction" in metric:
+            logs = metric["loss"]
+            logs["min_robot_distance"] = np.asarray(metric["min_robot_distance"]).min()
+            finished = np.asarray(metric["returned_episode"])[:, ::env.num_agents]
+            if finished.any():
+                for name in ("coverage_fraction", "remaining_cells", "episode_collisions"):
+                    logs[name] = np.asarray(metric[name])[:, ::env.num_agents][finished].mean()
+                steps = np.asarray(metric["completion_step"])[:, ::env.num_agents][finished]
+                logs["completion_rate"] = (steps >= 0).mean()
+                if (steps >= 0).any():
+                    logs["steps_to_completion"] = steps[steps >= 0].mean()
+
         wandb.log(
             {
                 "returns": metric["returned_episode_returns"][-1, :].mean(),
