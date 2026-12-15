@@ -43,7 +43,7 @@ def main():
         parser.error("--frame-stride must be positive")
 
     env_kwargs = coverage_env_kwargs(args)
-    env = CoverageMPEEnvironment(moving=args.dynamic_obs, **env_kwargs)
+    env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=True, **env_kwargs)
     if args.layout < 0:
         parser.error("--layout must be nonnegative")
     # Use FS when neither a local checkpoint nor an artifact was requested.
@@ -119,12 +119,12 @@ def main():
         visible = senders[(receivers == 0) & (senders > 0)]
         links.set_segments(positions[np.column_stack((np.zeros(len(visible), dtype=int), visible))])
         goal.set_offsets(np.asarray(obs[label][4:]).reshape(-1, 2))
-        fig.suptitle(f"{float(state.elapsed_seconds):.1f} s  |  Reward {reward:.2f}  |  Contacts {collisions}")
+        fig.suptitle(f"{float(state.elapsed_seconds):.1f} s  | Step={state.step} | Reward {reward:.3f}  |  Contacts {collisions}")
 
     # Record the first state, sampled steps, and the terminal state.
     args.output.parent.mkdir(parents=True, exist_ok=True)
     collisions = 0
-    writer = PillowWriter(fps=2)
+    writer = PillowWriter(fps=1)
     with writer.saving(fig, str(args.output), dpi=100):
         draw(0, collisions)
         writer.grab_frame()
@@ -135,6 +135,7 @@ def main():
             if i % args.frame_stride == 0 or finished:
                 draw(float(reward[label]), collisions)
                 writer.grab_frame()
+                # plt.savefig(str(args.output).split(".")[-2] + f"_frame_{i:03d}.jpg")
             if finished:
                 break
     plt.close(fig)

@@ -6,7 +6,11 @@ TODO:
 
 SUMMARY:
 - Init looks fine, except these todos number 1 and 2
-- 
+- Could test scaling from small to large environments:
+Small: ROBOT_RADIUS = 0.01, python3 algorithm/visualize_coverage.py --coverage-arena 0.5 0.5 --coverage-max-steps 100 --coverage-cell-resolution 0.1 --static-obs
+Reached episode reward > 0, step reward > 0 at step 99, 91 respectively
+Large: ROBOT_RADIUS = 0.05, python3 algorithm/visualize_coverage.py --coverage-arena 5.4 6.0 --coverage-max-steps 2000 --coverage-cell-resolution 0.15 --static-obs
+Reached episode reward > 0, step reward > 0 at step 1479, 1318 respectively
 """
 
 from functools import partial
@@ -65,11 +69,14 @@ def segment_boxes(start, end, low, high, *, include_touches=True):
 class CoverageMPEEnvironment(TargetMPEEnvironment):
     OBSTACLE, UNSCANNED, VISITED, SCANNED = -1, 0, 1, 2
     N_NEAREST_UNEXPLORED = 1
-    ROBOT_RADIUS = 0.05
+    ROBOT_RADIUS = 0.01
+    ONE_TIME_DEATH_REWARD = 5.0
+    REMAINING_CELL_PENALTY = 5.0 #0.1 for cell_penalty * remaining, try 5.0 for cell_penalty * remaining / total. It reaches positive at late episodes for both small and large env, makes it more scalable
 
     def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
-                 moving=False, agent_previous_obs_stack_size=1, **kwargs):
+                 moving=False, agent_previous_obs_stack_size=1, debug=False, **kwargs):
+        self.debug = debug
         if min(arena_width, arena_height, cell_resolution, sensing_radius) <= 0:
             raise ValueError("Arena dimensions, cell resolution and sensing radius must be positive")
         if agent_previous_obs_stack_size != 1:
@@ -80,24 +87,31 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         kwargs.setdefault("collision_reward_coefficient", -5.0)
         kwargs.setdefault("max_steps", 400)
         kwargs["add_target_goal_to_nodes"] = False
-        super().__init__(**kwargs)
+        super().__init__(**kwargs, one_time_death_reward=self.ONE_TIME_DEATH_REWARD)
         if self.entity_max_speed[0] <= 0 or self.max_steps <= 0:
             raise ValueError("Coverage requires a positive speed cap and step limit")
 
         # Pre-computes variables of cell coordinates and whether cells are neighbors
         arena = np.array([arena_width, arena_height])
         shape = tuple(np.ceil(arena / cell_resolution - 1e-8).astype(int))      # nx, ny = number of cells per dimensions
-        nx, ny = shape
-        if nx < self.num_agents or ny < 3 or min(arena - (np.array(shape) - 1) * cell_resolution) <= 2 * self.ROBOT_RADIUS:
-            raise ValueError("Grid needs room for the starts and cells wider than a robot")
+        ny = shape[1]
         self.arena = jnp.asarray(arena)
         self.grid_shape = shape
+        self.num_cells = shape[0] * shape[1]
         self.cell_resolution = cell_resolution
         self.sensing_radius = sensing_radius
         self.moving = moving
         indices = np.stack(np.indices(shape), axis=-1).reshape(-1, 2)   # indices = set of (x, y) cell positions
         low = indices * cell_resolution
         high = np.minimum(low + cell_resolution, arena)
+        # Choose start cells with room to separate the robots along the longer axis.
+        span = high - low
+        diameter = 2 * self.ROBOT_RADIUS
+        start_cells = np.flatnonzero((span.max(axis=1) >= self.num_agents * diameter)
+                                     & (span.min(axis=1) >= diameter))
+        if not start_cells.size:
+            raise ValueError("No cell can fit all robot starts without overlap")
+        self.start_cells = jnp.asarray(start_cells)
         self.cell_low, self.cell_high = jnp.asarray(low), jnp.asarray(high)     # cell_low, cell_high = (x_bottom, y_left); (x_top, y_right) in meters of all cells
         self.centers = ((self.cell_low + self.cell_high) / 2).reshape(*shape, 2)    # centers = (x_center, y_center) in meters of all cells
         self.cell_indices = jnp.asarray(indices)
@@ -118,7 +132,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         fallback_cells = []
         # Find one valid packing to bound retries for crowded configurations.
         reserved = np.zeros(len(indices), bool)
-        reserved[indices[:, 1] == 0] = True
+        reserved[start_cells[0]] = True
         for size in self.shape_sizes:
             # Build patterns of rectangles x*y = size, or L-shapes with only two edges and 1 shared corner (x+y-1=size)
             patterns = []
@@ -146,10 +160,6 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             fallback_cells.extend(flat[choice])
             self.placements.append((jnp.asarray(flat), jnp.asarray(exclusion)))
         self.fallback_cells = jnp.asarray(fallback_cells)
-        self.start_groups = jnp.asarray([
-            np.arange(x, x + self.num_agents) * ny + y
-            for x in range(nx - self.num_agents + 1) for y in range(ny)
-        ])
 
         # Initialise agents, and other entities as all obstacle cells
         self.num_landmarks = obstacle_count
@@ -163,6 +173,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         self.is_moveable = self.can_entity_collide = self.entity_indices < self.num_agents
         self.observation_spaces = {label: Box(-jnp.inf, jnp.inf, (4 + 2 * self.N_NEAREST_UNEXPLORED,))
                                    for label in self.agent_labels}
+
+        # Debug
+        print("self.one_time_death_reward, self.grid_shape, self.num_cells",
+                self.one_time_death_reward, self.grid_shape, self.num_cells)
 
     def cells(self, positions):
         return jnp.clip((positions / self.cell_resolution).astype(int), 0, jnp.array(self.grid_shape) - 1)
@@ -272,11 +286,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         return self.reset_layout(key)
 
     def reset_layout(self, key):
-        # Sample nearby starts first, then place each shape outside the reserved cells.
+        # Sample one shared start cell, then place shapes outside it.
         def sample(result):
             key, starts, obstacles, packed = result
             key, start_key, shape_key = jax.random.split(key, 3)
-            candidate_starts = self.start_groups[jax.random.randint(start_key, (), 0, len(self.start_groups))]
+            candidate_starts = jax.random.choice(start_key, self.start_cells)
             reserved = jnp.zeros(self.cell_low.shape[0], bool).at[candidate_starts].set(True)
             chosen = []
             valid = jnp.bool_(True)
@@ -289,13 +303,13 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             return (key, jnp.where(packed, starts, candidate_starts),
                     jnp.where(packed, obstacles, jnp.concatenate(chosen)), packed | valid)
 
-        # Stop as soon as a random packing succeeds. The fallback has a free bottom row.
-        fallback_starts = self.start_groups[0]
+        # Stop as soon as a random packing succeeds. The fallback reserves the first start cell.
+        fallback_starts = self.start_cells[0]
         def retry(result):
             attempt, carry = result
             return attempt + 1, sample(carry)
 
-        _, (_, starts, obstacles, packed) = jax.lax.while_loop(
+        _, (position_key, starts, obstacles, packed) = jax.lax.while_loop(
             lambda result: (result[0] < 64) & ~result[1][-1], retry,
             (0, (key, fallback_starts, self.fallback_cells, jnp.bool_(False))),
         )
@@ -311,7 +325,17 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
         reachable = jax.lax.while_loop(lambda reached: (expand(reached) != reached).any(), expand, reachable)
         centers = self.centers.reshape(-1, 2)
-        positions = centers[jnp.concatenate([starts, obstacles])]
+
+        # Randomize positions within the shared cell while keeping a full diameter between robots.
+        radius = self.ROBOT_RADIUS
+        low = self.cell_low[starts] + radius
+        span = self.cell_high[starts] - self.cell_low[starts] - 2 * radius
+        axis = jnp.argmax(span)
+        spacing = 2 * radius * self.agent_indices
+        offsets = jax.random.uniform(position_key, (self.num_agents, 2))
+        longitudinal = spacing + jnp.sort(offsets[:, axis]) * jnp.maximum(span[axis] - spacing[-1], 0)
+        robot_positions = low + (offsets * span).at[:, axis].set(longitudinal)
+        positions = jnp.concatenate([robot_positions, centers[obstacles]])
         state = CoverageState(
             positions, jnp.zeros_like(positions), jnp.array([]),
             jnp.broadcast_to(self.agent_visibility_radius, (self.num_agents,)),
@@ -323,6 +347,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
     def _step(self, key, state, actions):
         # RL converts its discrete action into a velocity with the inherited integrator.
+        # Agents remain active after reaching their goals.
         controls = self._discrete_action_by_label_to_control_input(actions)
         _, velocities = self._double_integrator_dynamics(
             key, state, controls, jnp.zeros(self.num_agents, bool))
@@ -363,7 +388,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         elapsed = jnp.max(distances / jnp.where(speed > 0, speed, 1))
         actual_velocity = jnp.where((fraction < 1)[:, None], 0, velocity)
 
-        # Update coverage from executed paths and issue the shared coverage reward with per-robot penalties.
+        # Update coverage from executed paths.
         state_next = state._replace(
             entity_positions=jnp.concatenate([positions, landmarks]),
             entity_velocities=jnp.concatenate([actual_velocity, jnp.zeros_like(landmarks)]),
@@ -371,20 +396,32 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             elapsed_seconds=state.elapsed_seconds + elapsed,
         )
         state_next = self.update_maps(state_next, old)
-        new_cells = (state_next.covered & ~state.covered).sum()
+        # Penalize unfinished coverage and award the shared completion reward once complete.
+        remaining = (state_next.reachable & ~state_next.covered).sum()
+        coverage_reward = jnp.where(remaining == 0, self.one_time_death_reward.sum(),
+                                    -self.REMAINING_CELL_PENALTY * remaining / self.num_cells)
+        rewards = coverage_reward + self.collision_reward_coefficient * obstacle_hits
 
-        # Award one bonus for reaching any pre-step target. Otherwise score the closest one.
-        goals, valid = self.nearest_unexplored(state)
-        goal_centers = self.centers.reshape(-1, 2)[goals]
-        distances = jnp.linalg.norm(positions[:, None] - goal_centers, axis=-1)
-        has_goal = valid.any(axis=-1)
-        distance = jnp.where(has_goal, jnp.where(valid, distances, jnp.inf).min(axis=-1), 0)
-        reached = (valid & (goals == self.flat_cells(positions)[:, None])).any(axis=-1)
-        goal_reward = jnp.where(reached, self.one_time_death_reward,
-                                -self.distance_to_goal_reward_coefficient * distance)
-        team_goal_reward = goal_reward.sum()
-        rewards = new_cells + team_goal_reward + self.collision_reward_coefficient * obstacle_hits
-        done = jnp.all(state_next.covered | ~state_next.reachable) | (state_next.step >= self.max_steps)
+        if self.debug:
+            # Keep goal diagnostics separate from the reward.
+            goals, valid = self.nearest_unexplored(state)
+            reached = (valid & (goals == self.flat_cells(positions)[:, None])).any(axis=-1)
+            goal_centers = self.centers.reshape(-1, 2)[goals]
+            distances = jnp.linalg.norm(positions[:, None] - goal_centers, axis=-1)
+            has_goal = valid.any(axis=-1)
+            distance = jnp.where(has_goal, jnp.where(valid, distances, jnp.inf).min(axis=-1), 0)
+
+            def print_goal_debug(step, reached, distance, coverage_reward, remaining, obstacle_hits, total_reward):
+                distances = " ".join(f"{value:.3f}" for value in distance)
+                total_rewards = " ".join(f"{value:.3f}" for value in total_reward)
+                print(f"step={step} reached={reached} distance=[{distances}] coverage_reward={coverage_reward:.3f} "
+                      f"remaining={remaining} obstacle_hits={obstacle_hits} | total_rewards=[{total_rewards}]")
+
+            jax.debug.callback(print_goal_debug, state_next.step, reached, distance, coverage_reward,
+                               remaining, obstacle_hits, rewards)
+
+        # Keep robots active after full coverage until the episode times out.
+        done = state_next.step >= self.max_steps
         return (self.get_observation(state_next), self.get_graph(state_next), state_next,
                 {label: rewards[i] for i, label in enumerate(self.agent_labels)},
                 dict.fromkeys([*self.agent_labels, "__all__"], done), {"collisions": obstacle_hits})
@@ -396,7 +433,8 @@ def evaluate_coverage(env, make_policy, *, velocity_control=False):
     def step(key, state, action):
         _, _, state, _, done, info = env.step_policy(
             key, state, action, velocity_control=velocity_control)
-        return state, done["__all__"], info["collisions"].sum()
+        complete = jnp.all(state.covered | ~state.reachable)
+        return state, done["__all__"] | complete, info["collisions"].sum()
 
     # Share evaluation keys between policies so the comparison uses the same worlds.
     scenario = "dynamic" if env.moving else "static"
