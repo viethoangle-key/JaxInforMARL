@@ -7,13 +7,13 @@ TODO:
 SUMMARY:
 - Init looks fine, except these todos number 1 and 2
 - Could test scaling from small to large environments:
-Smaller: python3 algorithm/visualize_coverage.py --coverage-arena 0.05 0.05 --coverage-max-steps 25 --coverage-cell-resolution 0.01 --coverage-robot-radius 0.001 --static-obs
+Nano: python3 algorithm/visualize_coverage.py --coverage-arena 0.05 0.05 --coverage-max-steps 25 --coverage-cell-resolution 0.01 --coverage-robot-radius 0.001 --static-obs
 Reached episode reward > 0, step reward > 0 at step 8, 8 respectively
-Medium-small (B): python3 algorithm/visualize_coverage.py --coverage-arena 0.25 0.25 --coverage-max-steps 100 --coverage-cell-resolution 0.05 --coverage-robot-radius 0.005 --static-obs
+Mini: python3 algorithm/visualize_coverage.py --coverage-arena 0.25 0.25 --coverage-max-steps 100 --coverage-cell-resolution 0.05 --coverage-robot-radius 0.005 --static-obs
 Reached episode reward > 0, step reward > 0 at step 40, 36 respectively
 Small: python3 algorithm/visualize_coverage.py --coverage-arena 0.5 0.5 --coverage-max-steps 100 --coverage-cell-resolution 0.1 --coverage-robot-radius 0.01 --static-obs
 Reached episode reward > 0, step reward > 0 at step 99, 91 respectively
-Large: ROBOT_RADIUS = 0.05, python3 algorithm/visualize_coverage.py --coverage-arena 5.4 6.0 --coverage-max-steps 2000 --coverage-cell-resolution 0.15 --static-obs
+Large: ROBOT_RADIUS = 0.05, python3 algorithm/visualize_coverage.py --coverage-arena 5.4 6.0 --coverage-max-steps 2000 --coverage-cell-resolution 0.8 --static-obs
 Reached episode reward > 0, step reward > 0 at step 1479, 1318 respectively
 """
 
@@ -158,8 +158,13 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                 raise ValueError("An obstacle shape cannot fit in the arena")
             placements = np.asarray(placements)
             flat = placements[..., 0] * ny + placements[..., 1]
-            separation = np.abs(placements[:, :, None] - indices)
-            exclusion = (separation.sum(-1) <= 1).any(1)
+            # Mark occupied cells and their four neighbors without computing all pairwise distances.
+            exclusion = np.zeros((len(flat), len(indices)), dtype=bool)
+            rows = np.arange(len(flat))[:, None]
+            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
+                x = np.clip(placements[..., 0] + dx, 0, shape[0] - 1)
+                y = np.clip(placements[..., 1] + dy, 0, ny - 1)
+                exclusion[rows, x * ny + y] = True
             feasible = np.flatnonzero(~reserved[flat].any(1))
             if not feasible.size:
                 raise ValueError("Cannot fit the requested separated obstacle shapes with room for robots")

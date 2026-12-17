@@ -37,7 +37,7 @@ def main():
     parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
     parser.add_argument("--frame-stride", type=int, default=20)
-    parser.add_argument("--output", type=Path, default=Path("output/coverage.gif"))
+    parser.add_argument("--output", type=Path, default=Path("output/gifs/coverage.gif"))
     args = parser.parse_args()
     if args.frame_stride < 1:
         parser.error("--frame-stride must be positive")
@@ -65,7 +65,7 @@ def main():
         if not checkpoint.is_dir():
             parser.error(f"checkpoint must be a directory: {checkpoint}")
 
-        from orbax.checkpoint import PyTreeCheckpointer
+        from orbax.checkpoint import ArrayRestoreArgs, PyTreeCheckpointer
 
         from algorithm.coverage_ppo import make_actor_policy
         from config.mappo_config import EnvConfig, EnvKwArgs, MAPPOConfig
@@ -76,7 +76,13 @@ def main():
         )
         config = MAPPOConfig.create(EnvConfig("CoverageMPEEnvironment", kwargs))
         with PyTreeCheckpointer() as checkpointer:
-            params = checkpointer.restore(str(checkpoint.resolve()))["actor_train_params"]
+            # allow running artifacts trained on both jaxCPU and jaxGPU
+            path = str(checkpoint.resolve())
+            sharding = jax.sharding.SingleDeviceSharding(jax.local_devices()[0])
+            restore_args = jax.tree.map(
+                lambda _: ArrayRestoreArgs(sharding=sharding), checkpointer.metadata(path).item_metadata.tree
+            )
+            params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
         actions = make_actor_policy(config, params, env)()
 
     # Use the same policy-specific input path as the benchmark.

@@ -1,7 +1,50 @@
-"""Export selected scalar metrics from W&B runs into separate CSV files."""
+"""Export W&B metrics, config, launch arguments and saved training source per run."""
 import argparse
 import csv
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def export_run_details(run, path):
+    # Read the recorded entry point and arguments without relying on the current checkout.
+    files = {file.name: file for file in run.files()}
+    metadata = {}
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        if "wandb-metadata.json" in files:
+            with files["wandb-metadata.json"].download(root=tmp) as handle:
+                metadata = json.load(handle)
+
+        # Look for the original script in run files or a logged code artifact.
+        names = []
+        for key in ("codePath", "codePathLocal", "program"):
+            name = metadata.get(key)
+            if name and not Path(name).is_absolute() and ".." not in Path(name).parts:
+                names.append(Path(name).as_posix())
+        candidates = [f"code/{name}" for name in names] + names
+        source = next((files[name] for name in candidates if name in files), None)
+        script = path.with_suffix(".py")
+        saved = False
+        if source:
+            with source.download(root=tmp) as handle:
+                script.write_bytes(Path(handle.name).read_bytes())
+            saved = True
+        elif names:
+            for artifact in run.logged_artifacts():
+                if artifact.type != "code":
+                    continue
+                match = next((name for name in candidates if name in artifact.manifest.entries), None)
+                if match:
+                    script.write_bytes(Path(artifact.get_entry(match).download(root=tmp)).read_bytes())
+                    saved = True
+                    break
+
+    # Keep launch details even when W&B did not save the source.
+    details = {key: metadata.get(key) for key in ("program", "codePath", "args", "git")}
+    details.update(config=run.config, script=script.name if saved else None)
+    path.with_name(path.stem + "_config.json").write_text(json.dumps(details, indent=2) + "\n")
+    if not saved:
+        print(f"{run.id}: training script unavailable in W&B")
 
 
 def main():
@@ -18,7 +61,7 @@ def main():
     import wandb
 
     api = wandb.Api()
-    output = Path("output")
+    output = Path("output/wandb")
     output.mkdir(exist_ok=True)
     metrics = list(dict.fromkeys(args.metrics))
     columns = list(dict.fromkeys(["_step", "env_step", *metrics]))
@@ -33,6 +76,7 @@ def main():
             for row in run.scan_history():
                 if any(row.get(metric) is not None for metric in metrics):
                     writer.writerow({column: row.get(column) for column in columns})
+        export_run_details(run, path)
         print(path)
 
 
