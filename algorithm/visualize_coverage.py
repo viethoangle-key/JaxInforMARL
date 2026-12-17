@@ -11,7 +11,10 @@
 # local directory. An existing checkpoint directory takes precedence.
 # Use --dynamic-obs for moving obstacles. For RL, match the checkpoint's
 # arena and sensing settings. The GIF shows a fresh rollout of the saved actor.
+# Add --debug-agents for per-step RL diagnostics or --stochastic to sample actions.
+# Use --benchmark-csv output/eval.csv --layouts 20 to compare both modes without GIFs.
 
+import csv
 import sys
 from pathlib import Path
 
@@ -28,7 +31,38 @@ from matplotlib.patches import Rectangle
 
 from algorithm.coverage_fs import FrontierSearch
 from config.coverage_config import coverage_env_kwargs, coverage_parser
-from envs.coverage_mpe_env import CoverageMPEEnvironment
+from envs.coverage_mpe_env import CoverageMPEEnvironment, evaluate_coverage
+
+
+def physical_observation(env, observation):
+    # Restore meters and m/s for the debug log and GIF.
+    inputs = np.asarray(observation)
+    pos, vel = inputs[:2], inputs[2:4]
+    goals = inputs[4:].reshape(-1, 2)
+    if env.normalize_observation:
+        pos = pos * np.asarray(env.arena)
+        vel = vel * float(env.entity_max_speed[0])
+        goals = pos + goals * env.cell_resolution
+    return pos, vel, goals
+
+
+def print_agents(env, obs, graph, action, details, state, info):
+    # Pair the actor input with the displacement caused by that action.
+    probs, hidden, embedding = map(np.asarray, details)
+    edges = graph[env.agent_labels[0]]
+    senders, receivers = np.asarray(edges.senders), np.asarray(edges.receivers)
+    names = ("STAY", "RIGHT", "LEFT", "UP", "DOWN")
+    for i, label in enumerate(env.agent_labels):
+        pos, vel, goals = physical_observation(env, obs[label])
+        delta = goals[0] - pos
+        moved = np.asarray(state.entity_positions[i]) - pos
+        peers = (receivers == i) & (senders >= 0) & (senders < env.num_agents) & (senders != i)
+        with np.printoptions(precision=5, suppress=True):
+            print(f"step={int(state.step)} agent={i} action={names[int(action[i])]} action_probs={probs[i]} "
+                  f"position={pos} velocity={vel} displacement={moved} goal_delta={delta} "
+                  f"goal_delta_cells={delta / env.cell_resolution} boundary_hits={int(info['boundary_hits'][i])} "
+                  f"visible_neighbors={peers.sum()} hidden_state_norm={hidden[i]:.4f} "
+                  f"graph_embedding_norm={embedding[i]:.4f}")
 
 
 def main():
@@ -36,14 +70,23 @@ def main():
     parser.add_argument("--checkpoint", type=Path, help="local checkpoint or download destination")
     parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
+    parser.add_argument("--debug-agents", action="store_true", help="print RL inputs and outcomes per robot")
+    parser.add_argument("--stochastic", action="store_true", help="sample actions in the RL GIF")
+    parser.add_argument("--benchmark-csv", type=Path, help="compare both RL modes without rendering")
+    parser.add_argument("--layouts", type=int, default=20, help="number of benchmark layouts starting at --layout")
+    parser.add_argument("--environment", help="environment label in benchmark CSV")
     parser.add_argument("--frame-stride", type=int, default=20)
     parser.add_argument("--output", type=Path, default=Path("output/gifs/coverage.gif"))
     args = parser.parse_args()
     if args.frame_stride < 1:
         parser.error("--frame-stride must be positive")
 
+    if args.layouts < 1:
+        parser.error("--layouts must be positive")
+    if args.benchmark_csv and (args.debug_agents or args.stochastic):
+        parser.error("--benchmark-csv runs both modes without per-step debug")
     env_kwargs = coverage_env_kwargs(args)
-    env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=True, **env_kwargs)
+    env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=args.benchmark_csv is None, **env_kwargs)
     if args.layout < 0:
         parser.error("--layout must be nonnegative")
     # Use FS when neither a local checkpoint nor an artifact was requested.
@@ -52,6 +95,8 @@ def main():
         name = args.wandb_artifact.replace("/", "_").replace(":", "_")
         checkpoint = Path("artifacts") / name
     if checkpoint is None:
+        if args.stochastic or args.debug_agents or args.benchmark_csv:
+            parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
         actions = FrontierSearch(env).actions
     else:
         # Restore locally when possible, and download only a missing checkpoint.
@@ -83,7 +128,26 @@ def main():
                 lambda _: ArrayRestoreArgs(sharding=sharding), checkpointer.metadata(path).item_metadata.tree
             )
             params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
-        actions = make_actor_policy(config, params, env)()
+        # Compare both policies on identical layout and motion keys.
+        if args.benchmark_csv:
+            layouts = range(args.layout, args.layout + args.layouts)
+            rows = []
+            for stochastic in (False, True):
+                policy = make_actor_policy(config, params, env, stochastic=stochastic)
+                for row in evaluate_coverage(env, policy, layouts=layouts):
+                    row.update(artifact=args.wandb_artifact or str(checkpoint),
+                               environment=args.environment or f"{env.arena[0]}x{env.arena[1]}",
+                               deterministic=not stochastic, obstacle_hits=row.pop("collisions"))
+                    rows.append(row)
+            args.benchmark_csv.parent.mkdir(parents=True, exist_ok=True)
+            with args.benchmark_csv.open("w", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            return
+
+        policy = make_actor_policy(config, params, env, stochastic=args.stochastic, debug=args.debug_agents)
+        actions = policy(args.layout)
 
     # Use the same policy-specific input path as the benchmark.
     @jax.jit
@@ -124,7 +188,7 @@ def main():
         senders, receivers = np.asarray(edges.senders), np.asarray(edges.receivers)
         visible = senders[(receivers == 0) & (senders > 0)]
         links.set_segments(positions[np.column_stack((np.zeros(len(visible), dtype=int), visible))])
-        goal.set_offsets(np.asarray(obs[label][4:]).reshape(-1, 2))
+        goal.set_offsets(physical_observation(env, obs[label])[2])
         fig.suptitle(f"{float(state.elapsed_seconds):.1f} s  | Step={state.step} | Reward {reward:.3f}  |  Contacts {collisions}")
 
     # Record the first state, sampled steps, and the terminal state.
@@ -135,7 +199,13 @@ def main():
         draw(0, collisions)
         writer.grab_frame()
         for i, key in enumerate(keys, start=1):
-            obs, graph, state, reward, done, info = step(key, state, actions(state))
+            action = actions(state)
+            if args.debug_agents:
+                action, details = action
+            previous_obs, previous_graph = obs, graph
+            obs, graph, state, reward, done, info = step(key, state, action)
+            if args.debug_agents:
+                print_agents(env, previous_obs, previous_graph, action, details, state, info)
             collisions += int(info["collisions"].sum())
             finished = bool(done["__all__"])
             if i % args.frame_stride == 0 or finished:

@@ -1037,14 +1037,18 @@ def ppo_single_update(
         if "coverage_fraction" in metric:
             logs = metric["loss"]
             logs["min_robot_distance"] = np.asarray(metric["min_robot_distance"]).min()
+            logs["new_cells_per_step"] = np.asarray(metric["new_cells"])[:, ::env.num_agents].mean()
             finished = np.asarray(metric["returned_episode"])[:, ::env.num_agents]
             if finished.any():
-                for name in ("coverage_fraction", "remaining_cells", "episode_collisions"):
+                for name in ("coverage_fraction", "remaining_cells", "episode_collisions", "reachable_cells"):
                     logs[name] = np.asarray(metric[name])[:, ::env.num_agents][finished].mean()
+                logs["boundary_hits"] = np.asarray(metric["episode_boundary_hits"])[:, ::env.num_agents][finished].mean()
                 steps = np.asarray(metric["completion_step"])[:, ::env.num_agents][finished]
                 logs["completion_rate"] = (steps >= 0).mean()
                 if (steps >= 0).any():
-                    logs["steps_to_completion"] = steps[steps >= 0].mean()
+                    successful = steps[steps >= 0]
+                    logs["steps_to_completion"] = successful.mean()
+                    logs["completion_step_p50"], logs["completion_step_p90"] = np.percentile(successful, [50, 90])
 
         wandb.log(
             {

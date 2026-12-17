@@ -41,6 +41,7 @@ class CoverageState(NamedTuple):
     elapsed_seconds: jax.Array
     completion_step: jax.Array
     episode_collisions: jax.Array
+    episode_boundary_hits: jax.Array
 
 
 def neighbors(cell, shape, diagonal=False):
@@ -80,8 +81,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
     def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
-                 moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001, **kwargs):
+                 moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
+                 stop_at_boundary=False, normalize_observation=False, **kwargs):
         self.debug = debug
+        self.stop_at_boundary = stop_at_boundary
+        self.normalize_observation = normalize_observation
         if robot_radius <= 0:
             raise ValueError("Robot radius must be positive")
         self.ROBOT_RADIUS = robot_radius
@@ -262,8 +266,14 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         positions = state.entity_positions[:self.num_agents]
         indices, valid = self.nearest_unexplored(state)
         goals = jnp.where(valid[..., None], self.centers.reshape(-1, 2)[indices], positions[:, None])
-        obs = jnp.concatenate([positions, state.entity_velocities[:self.num_agents],
-                               goals.reshape(self.num_agents, -1)], axis=-1)
+        velocities = state.entity_velocities[:self.num_agents]
+
+        # G1 changes only the observation. Physics and graph features stay in SI units.
+        if self.normalize_observation:
+            goals = (goals - positions[:, None]) / self.cell_resolution
+            positions = positions / self.arena
+            velocities = velocities / self.entity_max_speed[:self.num_agents, None]
+        obs = jnp.concatenate([positions, velocities, goals.reshape(self.num_agents, -1)], axis=-1)
         return {label: obs[i] for i, label in enumerate(self.agent_labels)}
 
     def get_graph(self, state):
@@ -354,7 +364,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             jnp.broadcast_to(self.agent_visibility_radius, (self.num_agents,)),
             jnp.int32(0), obstacles, reachable,
             jnp.zeros((self.num_agents, len(free)), jnp.int32), jnp.zeros_like(free), jnp.float32(0),
-            jnp.int32(-1), jnp.int32(0),
+            jnp.int32(-1), jnp.int32(0), jnp.int32(0),
         )
         state = self.update_maps(state, positions[:self.num_agents])
         return self.get_observation(state), self.get_graph(state), state
@@ -395,7 +405,8 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         obstacle_cells = self.move_obstacles(state)
         landmarks = self.centers.reshape(-1, 2)[obstacle_cells]
         old = state.entity_positions[:self.num_agents]
-        displacement = jnp.clip(velocity * self.dt, self.ROBOT_RADIUS - old,
+        requested = velocity * self.dt
+        displacement = jnp.clip(requested, self.ROBOT_RADIUS - old,
                                 self.arena - self.ROBOT_RADIUS - old)
         proposed = old + displacement
 
@@ -407,6 +418,8 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                       (self.shape_groups[:, None] == jnp.arange(len(self.shape_sizes)))).any(1)
         obstacle_hits = shape_hits.sum(-1)
         fraction = jnp.clip(hits.min(-1) - 1e-4, 0, 1)
+        # Count a clipped move once per robot if it reached the boundary.
+        boundary_hits = (requested != displacement).any(axis=1) & (fraction == 1)
         traveled = displacement * fraction[:, None]
         positions = old + traveled
         # Measure the clipped displacement before adding it to absolute XY.
@@ -414,6 +427,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         speed = jnp.linalg.norm(velocity, axis=-1)
         elapsed = jnp.max(distances / jnp.where(speed > 0, speed, 1))
         actual_velocity = jnp.where((fraction < 1)[:, None], 0, velocity)
+        if self.stop_at_boundary:
+            # B1: cancel only the outward component, keeping motion along the wall.
+            outward = ((positions <= radius) & (actual_velocity < 0)) | (
+                (positions >= self.arena - radius) & (actual_velocity > 0))
+            actual_velocity = jnp.where(outward | (requested != displacement), 0, actual_velocity)
 
         # Update coverage from executed paths.
         state_next = state._replace(
@@ -452,6 +470,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         state_next = state_next._replace(
             completion_step=jnp.where(first, state_next.step, state.completion_step),
             episode_collisions=state.episode_collisions + obstacle_hits.sum(dtype=jnp.int32),
+            episode_boundary_hits=state.episode_boundary_hits + boundary_hits.sum(dtype=jnp.int32),
         )
 
         # PPO expects one entry per robot, including for shared team metrics.
@@ -459,6 +478,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         nearest = jnp.where(jnp.eye(self.num_agents, dtype=bool), jnp.inf, distances).min(axis=1)
         info = dict(
             collisions=obstacle_hits,
+            boundary_hits=boundary_hits,
+            episode_boundary_hits=jnp.full_like(obstacle_hits, state_next.episode_boundary_hits),
+            reachable_cells=jnp.full_like(obstacle_hits, state.reachable.sum()),
+            new_cells=jnp.full_like(obstacle_hits, (state_next.covered & ~state.covered).sum()),
             min_robot_distance=nearest,
             remaining_cells=jnp.full_like(obstacle_hits, remaining),
             coverage_fraction=jnp.full((self.num_agents,), 1 - remaining / state.reachable.sum()),
@@ -473,30 +496,35 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                 dict.fromkeys([*self.agent_labels, "__all__"], done), info)
 
 
-def evaluate_coverage(env, make_policy, *, velocity_control=False):
+def evaluate_coverage(env, make_policy, *, velocity_control=False, layouts=None):
     """Evaluate on reproducible random layouts drawn independently of training."""
     @jax.jit
     def step(key, state, action):
         _, _, state, _, done, info = env.step_policy(
             key, state, action, velocity_control=velocity_control)
         complete = jnp.all(state.covered | ~state.reachable)
-        return state, done["__all__"] | complete, info["collisions"].sum()
+        return state, done["__all__"] | complete, info["new_cells"][0]
 
     # Share evaluation keys between policies so the comparison uses the same worlds.
     scenario = "dynamic" if env.moving else "static"
     reset = jax.jit(env.reset_layout)
     rows = []
-    for layout in range(1 if env.moving else 4):
+    if layouts is None:
+        layouts = range(1 if env.moving else 4)
+    for layout in layouts:
         _, _, state = reset(jax.random.fold_in(jax.random.PRNGKey(901), layout))
         keys = jax.random.split(jax.random.fold_in(jax.random.PRNGKey(902), layout), env.max_steps)
         reachable = int(state.reachable.sum())
-        actions = make_policy()
-        collisions = 0
+        actions = make_policy() if velocity_control else make_policy(layout)
+        stalled = longest = 0
 
-        # Accumulate collision events and use the distance-based clock from the environment.
+        # Measure stalls and contacts only up to first completion or timeout.
+        if int(state.covered.sum()) == reachable:
+            keys = keys[:0]
         for key in keys:
-            state, done, hits = step(key, state, actions(state))
-            collisions += int(hits)
+            state, done, new_cells = step(key, state, actions(state))
+            stalled = 0 if new_cells else stalled + 1
+            longest = max(longest, stalled)
             if done:
                 break
         covered = int(state.covered.sum())
@@ -504,5 +532,9 @@ def evaluate_coverage(env, make_policy, *, velocity_control=False):
         complete = covered == reachable
         rows.append(dict(scenario=scenario, layout=layout, completed=complete,
                          seconds_to_full=elapsed if complete else None, elapsed_seconds=elapsed,
-                         collisions=collisions, covered=covered, reachable=reachable))
+                         collisions=int(state.episode_collisions), covered=covered, reachable=reachable,
+                         coverage_fraction=covered / reachable,
+                         steps_to_completion=int(state.step) if complete else None,
+                         boundary_hits=int(state.episode_boundary_hits),
+                         max_steps_without_progress=longest))
     return rows

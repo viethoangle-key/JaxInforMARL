@@ -55,6 +55,7 @@ def main():
         "clip_frac", "ratio", "ratio_0", "completion_rate", "coverage_fraction",
         "remaining_cells", "steps_to_completion", "episode_collisions", "min_robot_distance",
         "actor_grad_norm", "critic_grad_norm", "explained_variance",
+        "reachable_cells", "boundary_hits", "new_cells_per_step", "completion_step_p50", "completion_step_p90",
     ])
     args = parser.parse_args()
 

@@ -22,25 +22,32 @@ from envs.wrapper import LogWrapper, MPEWorldStateWrapper
 from model.actor_critic_rnn import GraphAttentionActorRNN, ScannedRNN
 
 
-def make_actor_policy(config, params, env):
+def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
     actor = GraphAttentionActorRNN(env.action_space_for_agent(env.agent_labels[0]).n, config)
 
     @jax.jit
-    def actor_actions(state, hidden):
+    def actor_actions(state, hidden, key):
         obs = batchify(env.get_observation(state), env.agent_labels, env.num_agents)
         graph = jax.tree.map(lambda x: x[None], env.get_graph(state))
         graph = batchify_graph(graph, env.agent_labels_to_index)
-        hidden, pi, _ = actor.apply(params, hidden, (
+        hidden, pi, features = actor.apply(params, hidden, (
             obs[None], jax.tree.map(lambda x: x[None], graph),
             jnp.zeros((1, env.num_agents), bool)))
-        return pi.mode()[0], hidden
+        # Keep policy sampling independent of the layout and motion keys.
+        action = pi.sample(seed=jax.random.fold_in(key, state.step)) if stochastic else pi.mode()
+        if debug:
+            embedding = features[0, :, obs.shape[-1]:]
+            details = (pi.probs[0], jnp.linalg.norm(hidden, axis=-1), jnp.linalg.norm(embedding, axis=-1))
+            return (action[0], details), hidden
+        return action[0], hidden
 
-    def reset():
+    def reset(layout=0):
+        key = jax.random.fold_in(jax.random.PRNGKey(903), layout)
         hidden = ScannedRNN.initialize_carry(env.num_agents, config.network_config.gru_hidden_dim)
 
         def actions(state):
             nonlocal hidden
-            action, hidden = actor_actions(state, hidden)
+            action, hidden = actor_actions(state, hidden, key)
             return action
 
         return actions
@@ -50,8 +57,11 @@ def make_actor_policy(config, params, env):
 
 def main():
     parser = coverage_parser(__doc__)
+    parser.add_argument("--run-name", help="name for W&B, the local checkpoint and evaluation CSV")
     parser.add_argument("--coverage-updates", type=int, help="override the number of PPO updates")
     args = parser.parse_args()
+    if args.run_name and (os.path.basename(args.run_name) != args.run_name or args.run_name in (".", "..")):
+        parser.error("--run-name must be a single directory name")
     if args.coverage_updates is not None and args.coverage_updates <= 0:
         parser.error("--coverage-updates must be positive")
 
@@ -67,7 +77,7 @@ def main():
     config = MAPPOConfig.create(
         EnvConfig("CoverageMPEEnvironment", ppo_env_kwargs),
         training,
-        wandb_config=WandbConfig(name=f"coverage-{uuid4().hex[:8]}", mode="online"),
+        wandb_config=WandbConfig(name=args.run_name or f"coverage-{uuid4().hex[:8]}", mode="online"),
     )
     static_env = CoverageMPEEnvironment(**env_kwargs)
     env = LogWrapper(MPEWorldStateWrapper(static_env))
@@ -114,7 +124,7 @@ def main():
     rows = evaluate_coverage(evaluation, make_actor_policy(config, actor_params, evaluation))
     for row in rows:
         row.update(training_seed=training.seed, ppo_updates=config.derived_values.num_updates)
-    write_results("rl", args, rows)
+    write_results(args.run_name or "rl", args, rows)
 
 
 if __name__ == "__main__":
