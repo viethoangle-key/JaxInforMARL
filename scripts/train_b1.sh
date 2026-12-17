@@ -25,10 +25,6 @@ if [[ $# != 1 || ! $1 =~ ^[[:alnum:]_.-]+$ ]]; then
 fi
 run="coverage-$variant-$1"
 
-# Activate the local GPU environment.
-source "$HOME/.virtualenvs/jaxinformarl/bin/activate"
-unset LD_LIBRARY_PATH
-export JAX_PLATFORMS=cuda,cpu MPLBACKEND=Agg
 
 # Train just this variant and save its final checkpoint locally.
 if [[ $mode == train ]]; then
@@ -39,5 +35,5 @@ if [[ $mode == train ]]; then
 fi
 
 # Collect both machines' CSVs in output/G1/benchmarks, then run compare_g1.py TAG.
-export WANDB_MODE=disabled
-bash scripts/benchmark_artifacts.sh "$run" --benchmark --layouts 20 "${flags[@]}"
+# export WANDB_MODE=disabled
+# bash scripts/benchmark_artifacts.sh "$run" --benchmark --layouts 20 "${flags[@]}"
