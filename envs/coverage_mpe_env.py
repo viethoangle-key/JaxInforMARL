@@ -82,10 +82,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
     def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
-                 stop_at_boundary=False, normalize_observation=False, **kwargs):
+                 stop_at_boundary=False, normalize_observation=False, normalize_graph=False, **kwargs):
         self.debug = debug
         self.stop_at_boundary = stop_at_boundary
         self.normalize_observation = normalize_observation
+        self.normalize_graph = normalize_graph
         if robot_radius <= 0:
             raise ValueError("Robot radius must be positive")
         self.ROBOT_RADIUS = robot_radius
@@ -281,7 +282,6 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         positions, velocities = state.entity_positions, state.entity_velocities
         relative_xy = positions[None] - positions[:self.num_agents, None]
         relative_velocity = velocities[None] - velocities[:self.num_agents, None]
-        vectors = jnp.stack([relative_xy, relative_velocity], axis=-2)
         entity_type = jnp.concatenate([self.agent_entity_type, self.landmark_entity_type])
         distances = jnp.linalg.norm(relative_xy, axis=-1)
         visible = distances <= state.agent_visibility_radius[:, None]
@@ -294,6 +294,13 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             receivers = jnp.concatenate([self.landmark_indices, receivers])
             senders = jnp.concatenate([self.landmark_indices, senders])
             edges = jnp.concatenate([jnp.zeros(self.num_landmarks), edges])
+
+        # G2 scales graph inputs after visibility has been computed in meters.
+        if self.normalize_graph:
+            relative_xy = relative_xy / self.cell_resolution
+            relative_velocity = relative_velocity / self.entity_max_speed[0]
+            edges = edges / self.cell_resolution
+        vectors = jnp.stack([relative_xy, relative_velocity], axis=-2)
         return {
             label: GraphsTupleWithAgentIndex(
                 equivariant_nodes=vectors[i, :, None], non_equivariant_nodes=entity_type[:, None, None],

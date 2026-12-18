@@ -58,6 +58,7 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
 def main():
     parser = coverage_parser(__doc__)
     parser.add_argument("--run-name", help="name for W&B, the local checkpoint and evaluation CSV")
+    parser.add_argument("--train-only", action="store_true", help="skip evaluation after saving the checkpoint")
     parser.add_argument("--coverage-updates", type=int, help="override the number of PPO updates")
     args = parser.parse_args()
     if args.run_name and (os.path.basename(args.run_name) != args.run_name or args.run_name in (".", "..")):
@@ -119,6 +120,8 @@ def main():
         wandb.log_artifact(model_artifact)
 
     wandb.finish()
+    if args.train_only:
+        return
 
     evaluation = CoverageMPEEnvironment(moving=True, **env_kwargs) if args.dynamic_obs else static_env
     rows = evaluate_coverage(evaluation, make_actor_policy(config, actor_params, evaluation))
