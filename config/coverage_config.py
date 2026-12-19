@@ -7,6 +7,13 @@ from pathlib import Path
 from config.mappo_config import NetworkConfig
 
 
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
 def coverage_parser(description, *, rl=False):
     parser = argparse.ArgumentParser(description=description)
     scenario = parser.add_mutually_exclusive_group(required=True)
@@ -19,7 +26,10 @@ def coverage_parser(description, *, rl=False):
     parser.add_argument("--g2", action="store_true", help="normalize graph positions, velocities and edge distances")
     if rl:
         parser.add_argument("--g3", action="store_true", help="embed entity types in graph attention")
-        parser.add_argument("--g4", action="store_true", help="skip only the actor GRU")
+        memory = parser.add_mutually_exclusive_group()
+        memory.add_argument("--g4", action="store_true", help="skip only the actor GRU")
+        memory.add_argument("--g6", "--actor-reset-interval", dest="actor_reset_interval",
+                            type=positive_int, metavar="N", default=0, help="reset actor GRU every N decisions")
         parser.add_argument("--g5", action="store_true", help="pool local agent embeddings for the critic")
     parser.add_argument("--coverage-robot-radius", type=float, default=0.01)
     parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
@@ -32,7 +42,8 @@ def coverage_parser(description, *, rl=False):
 
 
 def coverage_network_config(args):
-    return NetworkConfig(gat_entity_type=args.g3, critic_x_agg=args.g5, use_actor_rnn=not args.g4)
+    return NetworkConfig(gat_entity_type=args.g3, critic_x_agg=args.g5,
+                         use_actor_rnn=not args.g4, actor_reset_interval=args.actor_reset_interval)
 
 
 def coverage_env_kwargs(args):

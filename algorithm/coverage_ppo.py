@@ -24,12 +24,20 @@ from model.actor_critic_rnn import GraphAttentionActorRNN, ScannedRNN
 
 
 def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
-                      reset_interval=0, carry_decay=1.0, action_repeat=1):
+                      reset_interval=None, carry_decay=1.0, action_repeat=1, goal_limit=None):
+    if reset_interval is None:
+        reset_interval = config.network_config.actor_reset_interval
     actor = GraphAttentionActorRNN(env.action_space_for_agent(env.agent_labels[0]).n, config)
 
     @jax.jit
     def actor_actions(state, hidden, key):
         obs = batchify(env.get_observation(state), env.agent_labels, env.num_agents)
+        # A7 caps the actor's goal vectors in cells. The map and trace keep the true goals.
+        if goal_limit is not None:
+            goals = obs[:, 4:].reshape(env.num_agents, -1, 2)
+            distance = jnp.linalg.norm(goals, axis=-1, keepdims=True)
+            goals = goals / jnp.maximum(1.0, distance / goal_limit)
+            obs = jnp.concatenate([obs[:, :4], goals.reshape(env.num_agents, -1)], axis=-1)
         graph = jax.tree.map(lambda x: x[None], env.get_graph(state))
         graph = batchify_graph(graph, env.agent_labels_to_index)
         # Decay only the previous GRU state, before processing the new observation.

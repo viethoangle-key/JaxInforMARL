@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# bash scripts/train.sh --exp-name g3-g5 --max-steps 4M [--g4]
+# bash scripts/train.sh --exp-name g3 --g6 4 --max-steps 4M
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Select a cumulative experiment and a total training budget.
 extra=()
+interval=
 wandb_mode=online
 while (( $# )); do
     case $1 in
         --exp-name) exp=$2 ;;
         --max-steps) budget=${2,,} ;;
         --wandb-mode) wandb_mode=$2 ;;
+        --g6|--actor-reset-interval) interval=${2:?Supply an actor reset interval} ;;
         --g3|--g4|--g5) extra+=("$1"); shift; continue ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
@@ -30,6 +32,12 @@ for flag in "${extra[@]}"; do
     flags+=("$flag")
     variant+="-${flag#--}"
 done
+if [[ -n $interval ]]; then
+    [[ $interval =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive reset interval" >&2; exit 2; }
+    [[ " ${flags[*]} " != *" --g4 "* ]] || { echo "G6 requires the actor GRU" >&2; exit 2; }
+    flags+=(--g6 "$interval")
+    variant+="-g6-$interval"
+fi
 case ${budget:-} in
     2m) updates=488 ;;
     4m) updates=976 ;;

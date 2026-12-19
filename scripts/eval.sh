@@ -2,6 +2,7 @@
 # bash scripts/eval.sh benchmark VERSION --exp-name g2 --layouts 20 --trace
 # Add one of --eval-a1 (share maps), --eval-a2 (reset GRU), --eval-a3 (repeat 16).
 # Or use --eval-a4 8 (reset interval), --eval-a5 0.9 (carry decay), --eval-a6 (scaled repeat).
+# --eval-a7 K caps G1 goal distances in cells, optionally with --eval-a1.
 # bash scripts/eval.sh fs --static-obs
 # python3 scripts/compare_versions.py 253 283
 set -euo pipefail
@@ -35,13 +36,19 @@ fi
 
 # Keep training flags independent of the number of evaluation layouts.
 ablation=
+goal_limit=
 parameter=
 trace=false
 layouts=20
 flags=()
 extra=()
+interval=
 while (( $# )); do
     case $1 in
+        --eval-a7)
+            goal_limit=${2:?Supply a goal limit in cells}
+            [[ $goal_limit =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer" >&2; exit 2; }
+            shift ;;
         --eval-a[1-6])
             [[ -z $ablation ]] || { echo "Choose one evaluation flag" >&2; exit 2; }
             ablation=$1
@@ -54,6 +61,7 @@ while (( $# )); do
                 fi
                 shift
             fi ;;
+        --g6|--actor-reset-interval) interval=${2:?Supply an actor reset interval}; shift ;;
         --trace) trace=true ;;
         --layouts) layouts=$2; shift ;;
         --exp-name)
@@ -75,6 +83,12 @@ while (( $# )); do
     shift
 done
 flags+=("${extra[@]}")
+if [[ -n $interval ]]; then
+    [[ $interval =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive reset interval" >&2; exit 2; }
+    [[ " ${flags[*]} " != *" --g4 "* ]] || { echo "G6 requires the actor GRU" >&2; exit 2; }
+    flags+=(--g6 "$interval")
+    label+="-g6-$interval"
+fi
 [[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
 # Keep each evaluation separate from the original checkpoint cache.
 if [[ -n $ablation ]]; then
@@ -84,6 +98,12 @@ if [[ -n $ablation ]]; then
         label+="-$parameter"
         flags+=("$parameter")
     fi
+fi
+if [[ -n $goal_limit ]]; then
+    [[ -z $ablation || $ablation == --eval-a1 ]] || { echo "A7 only combines with A1" >&2; exit 2; }
+    [[ " ${flags[*]} " == *" --g1 "* ]] || { echo "A7 requires G1" >&2; exit 2; }
+    label+="-a7-$goal_limit"
+    flags+=(--eval-a7 "$goal_limit")
 fi
 mkdir -p "output/benchmark/$label"
 if "$trace"; then mkdir -p "output/logs/$label" "output/gifs/$label"; fi

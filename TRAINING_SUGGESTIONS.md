@@ -1,4 +1,4 @@
-# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G5
+# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G6
 
 Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026, G2 và thời gian train ngày 19/12/2026.
 
@@ -9,9 +9,10 @@ Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026
 - [1. Tôi đã đổi gì trước khi train đến B?](#1-tôi-đã-đổi-gì-trước-khi-train-đến-b)
 - [2. B học được gì trên Mini?](#2-b-học-được-gì-trên-mini)
 - [3. Vì sao policy khó chuyển sang kích thước khác?](#3-vì-sao-policy-khó-chuyển-sang-kích-thước-khác)
-- [4. Từ B1 đến G5, mỗi thử nghiệm trả lời câu hỏi nào?](#4-từ-b1-đến-g5-mỗi-thử-nghiệm-trả-lời-câu-hỏi-nào)
+- [4. Từ B1 đến G6, mỗi thử nghiệm trả lời câu hỏi nào?](#4-từ-b1-đến-g6-mỗi-thử-nghiệm-trả-lời-câu-hỏi-nào)
 - [5. G1 giúp được gì sau khi train lại?](#5-g1-giúp-được-gì-sau-khi-train-lại)
 - [6. Train G2 hay G1 8M?](#6-train-g2-hay-g1-8m)
+- [7. G3, G5 và hướng train tiếp theo](#7-g3-g5-và-hướng-train-tiếp-theo)
 - [Phụ lục A. Kết quả eval ban đầu trên layout 0](#phụ-lục-a-kết-quả-eval-ban-đầu-trên-layout-0)
 - [Phụ lục B. Tái lập số liệu](#phụ-lục-b-tái-lập-số-liệu)
 - [Phụ lục C. Câu hỏi gốc](#phụ-lục-c-câu-hỏi-gốc)
@@ -27,10 +28,11 @@ Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026
 | G3 | `--g3` | Thêm embedding phân biệt robot và vật cản vào node của GAT. |
 | G4 | `--g4` | Dùng actor MLP sau GAT trong cả train và eval. Critic vẫn dùng GRU. |
 | G5 | `--g5` | Critic nhận $X_{\mathrm{agg}}$, trung bình các embedding GAT của robot trong cùng environment. |
+| G6 | `--g6 N` | Reset GRU của actor mỗi N quyết định trong từng episode, cả train và eval. Giữ nguyên critic và GAE. |
 
-Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](scripts/eval.sh), `--exp-name b1`, `g1`, `g2` lần lượt bật B1, B1 + G1, B1 + G1 + G2. Từ G3, mỗi tên chỉ thêm các mã được ghi vào nền B1 + G1 + G2. Ví dụ `g3-g5` bật G3 và G5, actor vẫn dùng GRU. Thêm `--g4` để tắt GRU của actor.
+Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](scripts/eval.sh), `--exp-name b1`, `g1`, `g2` lần lượt bật B1, B1 + G1, B1 + G1 + G2. Từ G3, mỗi tên chỉ thêm các mã được ghi vào nền B1 + G1 + G2. Ví dụ `g3-g5` bật G3 và G5, actor vẫn dùng GRU. Thêm `--g4` để tắt GRU của actor hoặc `--g6 4` để reset sau mỗi 4 quyết định.
 
-[A1–A6](#64-a1a6-kiểm-tra-điều-gì-trên-cùng-checkpoint) là các phép thử lúc eval trên checkpoint đã train.
+[A1–A7](#64-a1a7-kiểm-tra-điều-gì-trên-cùng-checkpoint) là các phép thử lúc eval trên checkpoint đã train.
 
 ## Artifact và experiment
 
@@ -47,8 +49,12 @@ Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](
 | v253 | B1 + G1 | Mini | 50 | 4M | `hzdfoakc` |
 | v278 | B1 + G1 | Mini | 50 | 8M dự kiến | `mr7j35t6` |
 | v283 | B1 + G1 + G2 | Mini | 50 | 4M | `wu5jfbgf` |
+| v294 | B1 + G1 + G2 + G3 | Mini | 50 | 4M | `djvxhwb0` |
+| v305 | B1 + G1 + G2 + G3 + G5 | Mini | 50 | 4M | `uw8fp4qi` |
 
 H là giới hạn bước mỗi episode. Run v278 bị gián đoạn ở khoảng 7,46M bước theo log. v177 là `coverage-v1.4-defaultStaticObs-smallMaxSteps100`. Các thư mục `v208-b1`, `v214-b1` và `v225-b1` chứa kết quả eval lại weight B với B1 bật, không có run train riêng.
+
+**Vòng tiếp theo so G3 + G4 với G3 + G6 trên Mini 4M.** Trên Large, v294 với A4-4 hoàn thành 37/40 lượt. [Mục 7](#7-g3-g5-và-hướng-train-tiếp-theo) giải thích vì sao cần kiểm tra thêm khoảng cách goal bằng A7.
 
 **Trên Large stochastic, reset GRU mỗi bước giúp v283 hoàn thành 17/20 layout, so với 2/20 ở baseline.** Số lần đụng vật cản cũng tăng. Mục 6.4 trình bày cách kiểm tra ảnh hưởng của bộ nhớ GRU và tần suất ra quyết định.
 
@@ -190,7 +196,7 @@ Một hit được đếm theo robot và bước. Một robot đẩy liên tục
 4. **GRU và GAT.** Ở layout 0 deterministic, mean hidden-state norm từ Mini sang Large tăng 3,26 → 6,55 (v208), 2,34 → 6,97 (v214), 2,19 → 7,11 (v225). Mean graph-embedding norm tương ứng 0,73 → 0,79, 0,65 → 0,55, 0,47 → 0,38. Chưa có bằng chứng GAT đồng loạt tăng biên độ. Norm GRU lớn hơn có thể liên quan tới input hoặc rollout dài hơn. Cần so sánh cùng số bước đầu và phân phối activation trước khi kết luận GRU bão hòa.
 5. **Sai khác khi chạy lại.** Ba cặp Large có boundary hits ở CSV và trace lần lượt là 5.051/5.053 (v208 D), 642/648 (v214 D), 737/733 (v225 S). Chưa xác định nguyên nhân. CSV và trace chạy riêng. Nếu cần so sánh chính xác từng bước, hãy ghi action và metric trong cùng rollout. Các thống kê 20 layout ở đây lấy từ CSV.
 
-## 4. Từ B1 đến G5, mỗi thử nghiệm trả lời câu hỏi nào?
+## 4. Từ B1 đến G6, mỗi thử nghiệm trả lời câu hỏi nào?
 
 ### B1. Robot có thoát kẹt nếu sửa vận tốc ở biên?
 
@@ -234,7 +240,7 @@ Giữ physics, sensing và collision detection ở đơn vị mét. Khi đổi r
 
 Thêm entity type vào embedding của mỗi node trong actor GAT. So với G2, theo dõi số lần va chạm và độ dài chuỗi action lặp khi gặp vật cản, nhất là trên Small.
 
-Trong [GraphStackedMultiHeadAttention](model/actor_critic_rnn.py), actor GAT lấy equivariant nodes nhưng bỏ qua non-equivariant nodes chứa entity type. Appendix E.2 gợi ý kiểm tra sensing radius theo quy mô chuyển động của agent.
+Trong [GraphStackedMultiHeadAttention](model/actor_critic_rnn.py), G3 nối embedding của entity type vào đặc trưng vị trí và vận tốc trước khi tính attention. Khi tắt G3, GAT bỏ qua entity type. Appendix E.2 gợi ý kiểm tra sensing radius theo quy mô chuyển động của agent.
 
 ### G4. Actor có cần GRU để tránh vật cản?
 
@@ -249,6 +255,12 @@ X_{\mathrm{agg}} = \frac{1}{N} \sum_{i=1}^{N} x_{\mathrm{agg}}^{(i)}
 $$
 
 [MAPPO](algorithm/marl_ppo.py) tính riêng từng environment trước khi shuffle minibatch. Critic dùng lại embedding với `stop_gradient`, nên chỉ actor loss cập nhật GAT. So `g3` với `g3-g5` ở cùng budget để đo ảnh hưởng của G5.
+
+### G6. Giới hạn bộ nhớ ngay khi train có giúp actor theo goal?
+
+`--g6 N` và `--actor-reset-interval N` tương đương. Với N = 4, actor bắt đầu từ hidden state ban đầu ở quyết định 1, 5, 9… của từng episode. [MAPPO](algorithm/marl_ppo.py) lưu cùng reset mask cho rollout và lúc PPO tính lại log-probability. Mốc reset không phụ thuộc ranh giới batch, không kết thúc episode và không cắt GAE. Critic vẫn giữ lịch sử đến cuối episode.
+
+G4 và G6 loại trừ nhau. Với `--exp-name g3 --g6 4 --max-steps 4M`, tên run là `coverage-b1-g1-g2-g3-g6-4-4m`. Khi eval checkpoint G6, truyền lại đúng N. A2 hoặc A4 có thể ghi đè chu kỳ này để thử độ nhạy. A4 trên v294 chỉ đổi cách chạy actor đã train, nên kết quả đó chưa cho biết G6 sẽ học tốt đến đâu.
 
 ### Các hướng chưa triển khai
 
@@ -348,11 +360,11 @@ Trong [trace v283 Large stochastic, layout 0](output/logs/v283/coverage-b1-g1-g2
 
 Agent 0 đã kẹt gần góc dưới bên phải từ trước khi agent 2 tới ô đó. Trong [trace v253 cùng layout](output/logs/v253/coverage-b1-g1-4m-v253-v278_log-large-debug-agents-stochastic.txt), cả ba robot luôn thấy ít nhất một đồng đội mà vẫn còn 41 ô khi hết giờ. Bản đồ chậm cập nhật giải thích được một số goal trùng lặp. Một layout chưa đủ để kết luận mất liên lạc gây ra phần lớn timeout.
 
-### 6.4. A1–A6 kiểm tra điều gì trên cùng checkpoint?
+### 6.4. A1–A7 kiểm tra điều gì trên cùng checkpoint?
 
 Trên Large stochastic, [kết quả v283](output/compare-versions/v283-v283-a1-v283-a2-v283-a3/comparison.csv) cho thấy A1 hoàn thành 0/20 layout, baseline 2/20, A2 17/20 và A3 4/20. A2 giúp robot phủ hết bản đồ thường xuyên hơn, nhưng số lần đụng vật cản trung bình tăng từ 230 lên 535 mỗi lượt. Tôi muốn kiểm tra xem giữ lại một phần lịch sử GRU có giảm va chạm mà vẫn giữ được tỷ lệ hoàn thành cao hay không.
 
-Mỗi lần eval chỉ bật một cờ. Giữ nguyên trọng số, layout, khóa sampling, reward, sensing, graph và giới hạn bước vật lý.
+A1–A6 loại trừ nhau. Có thể chạy A7 riêng hoặc kết hợp A1. Giữ nguyên trọng số, layout, khóa sampling, reward, sensing, graph và giới hạn bước vật lý.
 
 | Cờ | Thay đổi so với baseline |
 |---|---|
@@ -362,6 +374,7 @@ Mỗi lần eval chỉ bật một cờ. Giữ nguyên trọng số, layout, kh�
 | `--eval-a4 N` | Reset GRU sau mỗi N quyết định. Thử N bằng 4, 8, 16 và 32. Với N = 1, A4 tương đương A2. |
 | `--eval-a5 K` | Nhân hidden state trước đó với K trước mỗi quyết định. Thử K bằng 0,5 và 0,9. |
 | `--eval-a6` | Tính số bước giữ action theo kích thước ô, lấy Mini (0,05 m) làm mốc. |
+| `--eval-a7 K` | Giới hạn độ dài vector goal của G1 ở K ô, giữ nguyên hướng và các goal gần hơn. K là số nguyên dương. |
 
 A4 giữ nguyên lịch sử giữa hai lần reset. A5 giảm dần ảnh hưởng của lịch sử ở mỗi lần cập nhật. So cả hai với A2 và baseline trên cùng layout, ưu tiên completion, số lần đụng vật cản và chuỗi bước dài nhất không phủ thêm ô.
 
@@ -388,6 +401,49 @@ python3 scripts/compare_versions.py 283 283-a1 283-a2 283-a3 \
     283-a4-4 283-a4-8 283-a4-16 283-a4-32 \
     283-a5-0.5 283-a5-0.9 283-a6
 ```
+
+## 7. G3, G5 và hướng train tiếp theo
+
+**Ưu tiên so G4 và G6 trên nền G3.** [Benchmark Large](output/compare-versions/v294-v294-a1-v294-a2-v294-a4-4-v305-v305-a1-v305-a2-v305-a4-4/comparison.csv) dùng cùng 20 layout cho deterministic và stochastic. Mỗi ô dưới đây ghi số lượt hoàn thành theo thứ tự D / S, mỗi chế độ tối đa 20.
+
+| Checkpoint | Default | A1 | A2 | A4-4 |
+|---|---:|---:|---:|---:|
+| v294 · G3 | 3 / 3 | 4 / 3 | 18 / 17 | **18 / 19** |
+| v305 · G3 + G5 | 4 / 9 | 4 / 10 | 4 / 12 | 5 / 9 |
+
+Trên v294, A4-4 giảm số lần chạm vật cản trung bình từ 477 của A2 xuống 278 mỗi lượt. [Trace A2 deterministic](output/logs/v294-a2/v294-a2_log-large-debug-agents.txt) cho thấy robot 0 chọn RIGHT và đứng yên 509 bước liên tiếp dù đội vẫn hoàn thành. Khi so G4 và G6, cần xem cả va chạm lặp và thời gian trên các layout cùng hoàn thành. Các kết quả v294 và v305 chỉ có một seed train cho mỗi cấu hình.
+
+### Vì sao thử A7 trước khi đổi reward?
+
+A1 tăng tổng completion trên Large từ 19/80 lên 21/80. Hai chế độ dùng lại cùng layout. Trên layout 0 stochastic của v305, số robot-step nhắm tới ô đội đã phủ giảm từ 3.303 trong [trace gốc](output/logs/v305/v305_log-large-debug-agents-stochastic.txt) xuống 0 trong [trace A1](output/logs/v305-a1/v305-a1_log-large-debug-agents-stochastic.txt), ước tính theo cách ở mục 6.3. Cả hai vẫn dừng ở 48/50 ô từ bước 796 đến timeout. Trong 1.204 bước cuối với A1, goal luôn ở phía dưới nhưng cả ba robot đều chọn UP nhiều hơn DOWN.
+
+Ở cùng layout, v294 A4-4 chưa gặp goal xa hơn 2,57 ô trước khi hoàn thành. v305 A1 gặp goal xa tới 6,09 ô. Robot bị kẹt cũng có thể khiến goal ở xa lâu hơn. A7 kiểm tra giả thuyết về khoảng cách trên checkpoint hiện có bằng cách đưa `delta / max(1, norm(delta) / K)` vào actor. Trace và GIF vẫn hiển thị goal thật. Map, sensing, reward và cách tính coverage giữ nguyên.
+
+So A7 với Default, rồi so A1 + A7 với A1. Nếu chỉ A1 + A7 cải thiện, cần kiểm tra thêm vai trò của các goal xa sau khi đồng bộ bản đồ. Chưa có kết quả A7. Tạm hoãn phạt biên và thay đổi định nghĩa coverage để tách riêng ảnh hưởng của từng thay đổi.
+
+```bash
+# Eval trên hai checkpoint cũ, giữ CSV riêng theo K.
+for v in 294 305; do
+    exp=g3
+    if [[ $v == 305 ]]; then exp=g3-g5; fi
+    for k in 1 2; do
+        bash scripts/eval.sh benchmark "$v" --exp-name "$exp" --eval-a7 "$k"
+        bash scripts/eval.sh benchmark "$v" --exp-name "$exp" --eval-a1 --eval-a7 "$k"
+    done
+    bash scripts/eval.sh compare "$v" "$v-a7-1" "$v-a7-2" "$v-a1" "$v-a1-a7-1" "$v-a1-a7-2"
+done
+
+# Train trên hai máy, cùng budget và critic.
+bash scripts/train.sh --exp-name g3 --g4 --max-steps 4M
+bash scripts/train.sh --exp-name g3 --g6 4 --max-steps 4M
+
+# Thay V4 và V6 bằng số artifact tương ứng.
+bash scripts/eval.sh benchmark V4 --exp-name g3 --g4 --trace
+bash scripts/eval.sh benchmark V6 --exp-name g3 --g6 4 --trace
+bash scripts/eval.sh compare 294 294-a2 294-a4-4 V4 V6-g6-4
+```
+
+**Lưu ý về trace.** Trên Large deterministic layout 0 của v305 A2, CSV ghi timeout ở 41/50 ô nhưng trace hoàn thành ở bước 1.556. Bảng dùng CSV. Chưa xác định nguyên nhân sai khác giữa hai lần chạy.
 
 ## Phụ lục A. Kết quả eval ban đầu trên layout 0
 

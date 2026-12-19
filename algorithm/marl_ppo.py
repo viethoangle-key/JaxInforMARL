@@ -253,6 +253,13 @@ def get_actor_init_input(config: MAPPOConfig, env):
     )
 
 
+def actor_reset_mask(done, steps, num_agents, interval):
+    # Match batchify's agent-major order and restart the interval at each episode.
+    if not interval:
+        return done
+    return done | jnp.tile(steps % interval == 0, num_agents)
+
+
 def pool_agent_features(actor_obs, obs_dim, num_agents):
     # Pool only GAT features within each environment before PPO shuffles actors.
     features = actor_obs[0, :, obs_dim:]
@@ -425,10 +432,12 @@ def _env_step(
     obs_batch = batchify(last_obs, env.agent_labels, config.derived_values.num_actors)
     graph_batch = batchify_graph(last_graph, env.agent_labels_to_index)
     graph_network_input = jax.tree.map(lambda x: x[jnp.newaxis, ...], graph_batch)
+    interval = config.network_config.actor_reset_interval
+    actor_reset = actor_reset_mask(last_done, log_env_state.env_state.step, env.num_agents, interval)
     ac_in = (
         obs_batch[jnp.newaxis, :],
         graph_network_input,
-        last_done[jnp.newaxis, :],
+        actor_reset[jnp.newaxis, :],
     )
     ac_h_state, pi, actor_obs = actor_apply_cast(
         actor_network.apply(
@@ -558,6 +567,9 @@ def _env_step(
     ):
         last_communication_message = action.squeeze()[..., None]
 
+    # Replay the same resets in PPO without changing critic resets or GAE.
+    if interval:
+        info["actor_reset"] = actor_reset
     transition = Transition(
         jnp.tile(done["__all__"], env.num_agents),
         last_done,
@@ -738,7 +750,7 @@ def _update_epoch(
                 actor_network.apply(
                     actor_params,
                     init_h_state.squeeze(),
-                    (traj_batch.obs, traj_batch.graph, traj_batch.done),
+                    (traj_batch.obs, traj_batch.graph, traj_batch.info.get("actor_reset", traj_batch.done)),
                 )
             )
             log_prob = pi.log_prob(traj_batch.action)
@@ -943,12 +955,14 @@ def ppo_single_update(
     last_world_state = last_world_state.reshape((config.derived_values.num_actors, -1))
     graph_batch = batchify_graph(last_graph, env.agent_labels_to_index)
     graph_network_input = jax.tree.map(lambda x: x[None, ...], graph_batch)
-    # Bootstrap G5 from the final observation without advancing the rollout carry.
+    # Bootstrap X_agg from the final observation without advancing the rollout carry.
     if config.network_config.critic_x_agg:
         obs = batchify(last_obs, env.agent_labels, config.derived_values.num_actors)
+        actor_reset = actor_reset_mask(last_done, env_state.env_state.step, env.num_agents,
+                                       config.network_config.actor_reset_interval)
         _, _, actor_obs = actor_network.apply(
             train_states.actor_train_state.params, h_states.actor_hidden_state,
-            (obs[None], graph_network_input, last_done[None]),
+            (obs[None], graph_network_input, actor_reset[None]),
         )
         last_world_state = pool_agent_features(actor_obs, obs.shape[-1], env.num_agents)
     cr_in = (

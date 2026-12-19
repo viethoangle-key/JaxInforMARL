@@ -30,7 +30,7 @@ from matplotlib.colors import ListedColormap
 from matplotlib.patches import Rectangle
 
 from algorithm.coverage_fs import FrontierSearch
-from config.coverage_config import coverage_env_kwargs, coverage_network_config, coverage_parser
+from config.coverage_config import coverage_env_kwargs, coverage_network_config, coverage_parser, positive_int
 from envs.coverage_mpe_env import CoverageMPEEnvironment, evaluate_coverage
 
 
@@ -85,7 +85,10 @@ def main():
     variants.add_argument("--eval-a4", type=int, metavar="N", help="reset GRU every N decisions")
     variants.add_argument("--eval-a5", type=float, metavar="K", help="multiply GRU carry by K before each decision")
     variants.add_argument("--eval-a6", action="store_true", help="scale action repeat relative to Mini cells")
+    parser.add_argument("--eval-a7", type=positive_int, metavar="K", help="cap G1 goal vectors at K cells")
     args = parser.parse_args()
+    if args.eval_a7 and (not args.g1 or any((args.eval_a2, args.eval_a3, args.eval_a4, args.eval_a5, args.eval_a6))):
+        parser.error("--eval-a7 requires --g1 and can only be combined with --eval-a1")
     if args.eval_a4 is not None and args.eval_a4 < 1:
         parser.error("--eval-a4 requires a positive interval")
     if args.eval_a5 is not None and not 0 < args.eval_a5 < 1:
@@ -149,7 +152,7 @@ def main():
             params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
 
         # Apply the same intervention to the benchmark and rendered rollouts.
-        options = dict(reset_interval=1 if args.eval_a2 else (args.eval_a4 or 0),
+        options = dict(reset_interval=1 if args.eval_a2 else args.eval_a4, goal_limit=args.eval_a7,
                        carry_decay=args.eval_a5 or 1.0, action_repeat=repeat)
 
         # Compare both policies on identical layout and motion keys.
