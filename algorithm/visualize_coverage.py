@@ -30,7 +30,7 @@ from matplotlib.colors import ListedColormap
 from matplotlib.patches import Rectangle
 
 from algorithm.coverage_fs import FrontierSearch
-from config.coverage_config import coverage_env_kwargs, coverage_parser
+from config.coverage_config import coverage_env_kwargs, coverage_network_config, coverage_parser
 from envs.coverage_mpe_env import CoverageMPEEnvironment, evaluate_coverage
 
 
@@ -46,9 +46,10 @@ def physical_observation(env, observation):
     return pos, vel, goals
 
 
-def print_agents(env, obs, graph, action, details, state, info):
+def print_agents(env, obs, graph, action, details, state, info, decision_step=None):
     # Pair the actor input with the displacement caused by that action.
     probs, hidden, embedding = map(np.asarray, details)
+    decision = f"decision_step={decision_step} " if decision_step is not None else ""
     edges = graph[env.agent_labels[0]]
     senders, receivers = np.asarray(edges.senders), np.asarray(edges.receivers)
     names = ("STAY", "RIGHT", "LEFT", "UP", "DOWN")
@@ -58,7 +59,7 @@ def print_agents(env, obs, graph, action, details, state, info):
         moved = np.asarray(state.entity_positions[i]) - pos
         peers = (receivers == i) & (senders >= 0) & (senders < env.num_agents) & (senders != i)
         with np.printoptions(precision=5, suppress=True):
-            print(f"step={int(state.step)} agent={i} action={names[int(action[i])]} action_probs={probs[i]} "
+            print(f"step={int(state.step)} agent={i} action={names[int(action[i])]} {decision}action_probs={probs[i]} "
                   f"position={pos} velocity={vel} displacement={moved} goal_delta={delta} "
                   f"goal_delta_cells={delta / env.cell_resolution} boundary_hits={int(info['boundary_hits'][i])} "
                   f"visible_neighbors={peers.sum()} hidden_state_norm={hidden[i]:.4f} "
@@ -66,7 +67,7 @@ def print_agents(env, obs, graph, action, details, state, info):
 
 
 def main():
-    parser = coverage_parser(__doc__)
+    parser = coverage_parser(__doc__, rl=True)
     parser.add_argument("--checkpoint", type=Path, help="local checkpoint or download destination")
     parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
@@ -77,7 +78,18 @@ def main():
     parser.add_argument("--environment", help="environment label in benchmark CSV")
     parser.add_argument("--frame-stride", type=int, default=20)
     parser.add_argument("--output", type=Path, default=Path("output/gifs/coverage.gif"))
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--eval-a1", action="store_true", help="share maps across the whole team")
+    variants.add_argument("--eval-a2", action="store_true", help="reset GRU before each action")
+    variants.add_argument("--eval-a3", action="store_true", help="hold each action for 16 physics steps")
+    variants.add_argument("--eval-a4", type=int, metavar="N", help="reset GRU every N decisions")
+    variants.add_argument("--eval-a5", type=float, metavar="K", help="multiply GRU carry by K before each decision")
+    variants.add_argument("--eval-a6", action="store_true", help="scale action repeat relative to Mini cells")
     args = parser.parse_args()
+    if args.eval_a4 is not None and args.eval_a4 < 1:
+        parser.error("--eval-a4 requires a positive interval")
+    if args.eval_a5 is not None and not 0 < args.eval_a5 < 1:
+        parser.error("--eval-a5 requires a factor between 0 and 1")
     if args.frame_stride < 1:
         parser.error("--frame-stride must be positive")
 
@@ -86,6 +98,11 @@ def main():
     if args.benchmark_csv and (args.debug_agents or args.stochastic):
         parser.error("--benchmark-csv runs both modes without per-step debug")
     env_kwargs = coverage_env_kwargs(args)
+    env_kwargs["global_map_sharing"] = args.eval_a1
+    # Match Mini's maximum displacement per decision at the same speed and dt.
+    repeat = 16 if args.eval_a3 else 1
+    if args.eval_a6:
+        repeat = max(1, round(args.coverage_cell_resolution / 0.05))
     env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=args.benchmark_csv is None, **env_kwargs)
     if args.layout < 0:
         parser.error("--layout must be nonnegative")
@@ -95,7 +112,8 @@ def main():
         name = args.wandb_artifact.replace("/", "_").replace(":", "_")
         checkpoint = Path("artifacts") / name
     if checkpoint is None:
-        if args.stochastic or args.debug_agents or args.benchmark_csv:
+        ablation = any(value for name, value in vars(args).items() if name.startswith("eval_a"))
+        if args.stochastic or args.debug_agents or args.benchmark_csv or ablation:
             parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
         actions = FrontierSearch(env).actions
     else:
@@ -119,7 +137,8 @@ def main():
             **{key: value for key, value in env_kwargs.items() if key in EnvKwArgs._fields},
             add_target_goal_to_nodes=False,
         )
-        config = MAPPOConfig.create(EnvConfig("CoverageMPEEnvironment", kwargs))
+        config = MAPPOConfig.create(EnvConfig("CoverageMPEEnvironment", kwargs),
+                                    network_config=coverage_network_config(args))
         with PyTreeCheckpointer() as checkpointer:
             # allow running artifacts trained on both jaxCPU and jaxGPU
             path = str(checkpoint.resolve())
@@ -128,12 +147,17 @@ def main():
                 lambda _: ArrayRestoreArgs(sharding=sharding), checkpointer.metadata(path).item_metadata.tree
             )
             params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
+
+        # Apply the same intervention to the benchmark and rendered rollouts.
+        options = dict(reset_interval=1 if args.eval_a2 else (args.eval_a4 or 0),
+                       carry_decay=args.eval_a5 or 1.0, action_repeat=repeat)
+
         # Compare both policies on identical layout and motion keys.
         if args.benchmark_csv:
             layouts = range(args.layout, args.layout + args.layouts)
             rows = []
             for stochastic in (False, True):
-                policy = make_actor_policy(config, params, env, stochastic=stochastic)
+                policy = make_actor_policy(config, params, env, stochastic=stochastic, **options)
                 for row in evaluate_coverage(env, policy, layouts=layouts):
                     row.update(artifact=args.wandb_artifact or str(checkpoint),
                                environment=args.environment or f"{env.arena[0]}x{env.arena[1]}",
@@ -146,7 +170,7 @@ def main():
                 writer.writerows(rows)
             return
 
-        policy = make_actor_policy(config, params, env, stochastic=args.stochastic, debug=args.debug_agents)
+        policy = make_actor_policy(config, params, env, stochastic=args.stochastic, debug=args.debug_agents, **options)
         actions = policy(args.layout)
 
     # Use the same policy-specific input path as the benchmark.
@@ -205,7 +229,9 @@ def main():
             previous_obs, previous_graph = obs, graph
             obs, graph, state, reward, done, info = step(key, state, action)
             if args.debug_agents:
-                print_agents(env, previous_obs, previous_graph, action, details, state, info)
+                # A3 probabilities and hidden state belong to the last decision.
+                decision_step = i - (i - 1) % repeat if repeat > 1 else None
+                print_agents(env, previous_obs, previous_graph, action, details, state, info, decision_step)
             collisions += int(info["collisions"].sum())
             finished = bool(done["__all__"])
             if i % args.frame_stride == 0 or finished:

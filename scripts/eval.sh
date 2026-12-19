@@ -1,51 +1,92 @@
 #!/usr/bin/env bash
-# bash scripts/eval.sh benchmark 253 --b1 --g1
-# bash scripts/eval.sh --steps pair 253 G1_8M_VERSION [RUN1 RUN2]
-# bash scripts/eval.sh --g2 pair 253 G2_4M_VERSION [RUN1 RUN2] [--layouts 100]
-# bash scripts/eval.sh --trace local exp01
-# bash scripts/eval.sh compare v241-v253 odxiy1bq hzdfoakc
+# bash scripts/eval.sh benchmark VERSION --exp-name g2 --layouts 20 --trace
+# Add one of --eval-a1 (share maps), --eval-a2 (reset GRU), --eval-a3 (repeat 16).
+# Or use --eval-a4 8 (reset interval), --eval-a5 0.9 (carry decay), --eval-a6 (scaled repeat).
 # bash scripts/eval.sh fs --static-obs
-# bash scripts/eval.sh compare-fs output/static-obs
+# python3 scripts/compare_versions.py 253 283
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Select the comparison and optional layout-0 traces.
-group=G1
-variants=(b1 b1-g1)
-base=(--b1)
-extra=(--g1)
+# Run one stage. FS and the original RL vs FS evaluation also accept --dynamic-obs.
+command=${1:?Expected benchmark, fs, rl, compare-fs, history, compare or export}
+shift
+case "$command" in
+    fs) exec python3 -m algorithm.coverage_fs "$@" ;;
+    rl) exec python3 -m algorithm.coverage_ppo "$@" ;;
+    compare-fs) exec python3 -B scripts/eval_metrics.py --fs "$@" ;;
+    history) exec python3 -B scripts/eval_metrics.py --history "$@" ;;
+    compare) exec python3 -B scripts/compare_versions.py "$@" ;;
+    export) exec python3 scripts/export_wandb_runs.py "$@" ;;
+    benchmark) checkpoint=${1:?Supply an artifact version or local run name}; shift ;;
+    *) echo "Unknown command: $command" >&2; exit 2 ;;
+esac
+
+# Evaluate one checkpoint. A local run uses its training name until it has a version.
+if [[ $checkpoint == coverage-* && $checkpoint =~ ^[[:alnum:]_.-]+$ ]]; then
+    label=$checkpoint
+    weights=(--checkpoint "saved_actor/$label/PPO_Runner_Checkpoint_final")
+elif [[ $checkpoint =~ ^v?[0-9]+$ ]]; then
+    label=v${checkpoint#v}
+    weights=(--wandb-artifact "newitch123-lab/JaxInforMARL/PPO_RNN_Runner_State:$label")
+else
+    echo "Invalid checkpoint: $checkpoint" >&2
+    exit 2
+fi
+
+# Keep training flags independent of the number of evaluation layouts.
+ablation=
+parameter=
 trace=false
-while true; do
-    case ${1:-} in
-        --g2) group=G2; variants=(b1-g1 b1-g1-g2); base=(--b1 --g1); extra=(--g2) ;;
-        --steps) group=steps; variants=(b1-g1-4m b1-g1-8m); base=(--b1 --g1); extra=() ;;
+layouts=20
+flags=()
+extra=()
+while (( $# )); do
+    case $1 in
+        --eval-a[1-6])
+            [[ -z $ablation ]] || { echo "Choose one evaluation flag" >&2; exit 2; }
+            ablation=$1
+            if [[ $1 == --eval-a4 || $1 == --eval-a5 ]]; then
+                parameter=${2:?Supply a reset interval or carry factor}
+                if [[ $1 == --eval-a4 ]]; then
+                    [[ $parameter =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer" >&2; exit 2; }
+                else
+                    [[ $parameter =~ ^0\.[0-9]*[1-9][0-9]*$ ]] || { echo "Expected a factor such as 0.9" >&2; exit 2; }
+                fi
+                shift
+            fi ;;
         --trace) trace=true ;;
-        *) break ;;
+        --layouts) layouts=$2; shift ;;
+        --exp-name)
+            case $2 in
+                b) flags=() ;;
+                b1) flags=(--b1) ;;
+                g1) flags=(--b1 --g1) ;;
+                g2) flags=(--b1 --g1 --g2) ;;
+                g3) flags=(--b1 --g1 --g2 --g3) ;;
+                g4) flags=(--b1 --g1 --g2 --g4) ;;
+                g5) flags=(--b1 --g1 --g2 --g5) ;;
+                g3-g5) flags=(--b1 --g1 --g2 --g3 --g5) ;;
+                *) echo "Expected b|b1|g1|g2|g3|g4|g5|g3-g5" >&2; exit 2 ;;
+            esac
+            shift ;;
+        --b1|--g1|--g2|--g3|--g4|--g5) extra+=("$1") ;;
+        *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
 done
-command=${1:?Expected benchmark, pair, local, traces, compare, fs, rl, compare-fs, history or export}
-shift
-project=newitch123-lab/JaxInforMARL
-metrics=(python3 -B scripts/eval_metrics.py --group "$group")
-output=output/$group
-
-# Use the same layout count for both checkpoints.
-layouts=20
-if [[ $command == benchmark || $command == pair || $command == local || $command == --all ]]; then
-    args=()
-    while (( $# )); do
-        if [[ $1 == --layouts ]]; then
-            layouts=${2:?Supply a layout count}
-            [[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
-            shift
-        else
-            args+=("$1")
-        fi
-        shift
-    done
-    set -- "${args[@]}"
+flags+=("${extra[@]}")
+[[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
+# Keep each evaluation separate from the original checkpoint cache.
+if [[ -n $ablation ]]; then
+    label+="-${ablation#--eval-}"
+    flags+=("$ablation")
+    if [[ -n $parameter ]]; then
+        label+="-$parameter"
+        flags+=("$parameter")
+    fi
 fi
+mkdir -p "output/benchmark/$label"
+if "$trace"; then mkdir -p "output/logs/$label" "output/gifs/$label"; fi
 
 # Use identical arena settings for CSVs and optional GIFs.
 arena() {
@@ -54,8 +95,18 @@ arena() {
     local args=(python3 algorithm/visualize_coverage.py --static-obs "${weights[@]}" --environment "$name"
         --coverage-arena "$width" "$height" --coverage-max-steps "$steps"
         --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" "$@")
-    if [[ $command != traces ]]; then
-        "${args[@]}" --benchmark-csv "$output/benchmarks/${label}_$name.csv"
+
+    # Reuse migrated CSVs even when the filename contains the original pair.
+    local files=(output/benchmark/"$label"/*_"$name".csv)
+    local csv="output/benchmark/$label/${label}_$name.csv"
+    if [[ -f ${files[0]} ]]; then
+        if [[ ${#files[@]} != 1 || $(wc -l < "${files[0]}") != $((2 * layouts + 1)) ]]; then
+            echo "Check the layout count in ${files[0]}" >&2
+            exit 1
+        fi
+    else
+        "${args[@]}" --layouts "$layouts" --benchmark-csv "$csv.tmp"
+        mv "$csv.tmp" "$csv"
     fi
     if ! "$trace"; then return; fi
 
@@ -67,88 +118,21 @@ arena() {
             args+=(--stochastic)
             suffix+=-stochastic
         fi
-        temp=$(mktemp -d "$output/.trace.XXXXXXXX")
+        local gif="output/gifs/$label/${label}_coverage-rl-${name}${suffix}.gif"
+        local log="output/logs/$label/${label}_log-${name}${suffix}.txt"
+        local gifs=(output/gifs/"$label"/*_coverage-rl-"$name$suffix".gif)
+        local logs=(output/logs/"$label"/*_log-"$name$suffix".txt)
+        if [[ -s ${gifs[0]} && -s ${logs[0]} ]]; then continue; fi
+        temp=$(mktemp -d "output/.trace.XXXXXXXX")
         "${args[@]}" --debug-agents --output "$temp/frame.gif" > "$temp/log"
         [[ -s "$temp/frame.gif" ]] && grep -q "agent=0" "$temp/log" || exit 1
-        if [[ $command == traces ]]; then
-            rm "$temp/frame.gif"
-        else
-            mv "$temp/frame.gif" "$output/gifs/${label}_coverage-rl-${name}${suffix}.gif"
-        fi
-        mv "$temp/log" "$output/logs/${label}_log-${name}${suffix}.txt"
+        mv "$temp/frame.gif" "$gif"
+        mv "$temp/log" "$log"
         rmdir "$temp"
     done
 }
 
-# Accept a local training name or a W&B artifact version.
-benchmark() {
-    local version=${1#v} label=$2 weights
-    shift 2
-    if [[ $version == coverage-* ]]; then
-        weights=(--checkpoint "saved_actor/$version/PPO_Runner_Checkpoint_final")
-    elif [[ $version =~ ^[0-9]+$ ]]; then
-        weights=(--wandb-artifact "$project/PPO_RNN_Runner_State:v$version")
-        if [[ $command == traces || $command == --all ]]; then
-            [[ -d artifacts/newitch123-lab_JaxInforMARL_PPO_RNN_Runner_State_v$version ]] ||
-                { echo "Missing cached v$version" >&2; exit 1; }
-        fi
-    else
-        echo "Invalid checkpoint: $version" >&2
-        exit 2
-    fi
-    mkdir -p "$output/benchmarks"
-    if "$trace"; then mkdir -p "$output/logs" "$output/gifs"; fi
-    arena nano  0.05 0.05 25   0.01 0.001 "$@"
-    arena mini  0.25 0.25 100  0.05 0.005 "$@"
-    arena small 0.5  0.5  100  0.1  0.01  "$@"
-    arena large 5.4  6.0  2000 0.8  0.01  "$@"
-}
-
-# Run a single stage or prepare a pair of checkpoints.
-case "$command" in
-    fs|rl|--fs|--rl)
-        module=coverage_fs
-        if [[ $command == *rl ]]; then module=coverage_ppo; fi
-        exec "${PYTHON:-python3}" -m "algorithm.$module" "$@" ;;
-    compare-fs) exec "${metrics[@]}" --fs "$@" ;;
-    compare) exec "${metrics[@]}" "$@" ;;
-    history) exec "${metrics[@]}" --history "$@" ;;
-    export) exec python3 scripts/export_wandb_runs.py "$@" ;;
-    benchmark)
-        checkpoint=${1:?Supply a version or local run name}
-        shift
-        label=$checkpoint
-        if [[ $checkpoint != coverage-* ]]; then label=v${checkpoint#v}; fi
-        benchmark "$checkpoint" "$label" --layouts "$layouts" "$@"
-        exit ;;
-    --all)
-        output=output
-        if [[ ${1:-} == --b1 ]]; then output=output/B1; fi
-        for version in 208 214 225; do benchmark "$version" "v$version" --layouts "$layouts" "$@"; done
-        exit ;;
-    local)
-        tag=${1:?Supply a shared tag}
-        [[ $tag =~ ^[[:alnum:]_.-]+$ && $group != steps ]] || exit 2
-        first="coverage-${variants[0]}-$tag"
-        second="coverage-${variants[1]}-$tag"
-        shift ;;
-    pair|traces)
-        first=${1#v}
-        second=${2#v}
-        [[ $first =~ ^[0-9]+$ && $second =~ ^[0-9]+$ && $first != "$second" ]] || exit 2
-        tag="v$first-v$second"
-        shift 2
-        if [[ $command == traces ]]; then trace=true; [[ $# == 0 ]] || exit 2; fi ;;
-    *) echo "Unknown command: $command" >&2; exit 2 ;;
-esac
-
-# Optional W&B histories follow the checkpoint order.
-if [[ $# == 2 ]]; then
-    python3 scripts/export_wandb_runs.py "$project/${1##*/}" "$project/${2##*/}"
-elif [[ $# != 0 ]]; then
-    echo "Supply both run IDs or neither" >&2
-    exit 2
-fi
-benchmark "$first" "coverage-${variants[0]}-$tag" --layouts "$layouts" "${base[@]}"
-benchmark "$second" "coverage-${variants[1]}-$tag" --layouts "$layouts" "${base[@]}" "${extra[@]}"
-if [[ $command != traces ]]; then "${metrics[@]}" "$tag" "$@"; fi
+arena nano  0.05 0.05 25   0.01 0.001 "${flags[@]}"
+arena mini  0.25 0.25 100  0.05 0.005 "${flags[@]}"
+arena small 0.5  0.5  100  0.1  0.01  "${flags[@]}"
+arena large 5.4  6.0  2000 0.8  0.01  "${flags[@]}"

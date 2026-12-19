@@ -127,7 +127,7 @@ class ActorRNN(nn.Module):
         )(obs)
         embedding = nn.relu(embedding)
 
-        if self.config.network_config.use_rnn:
+        if self.config.network_config.use_rnn and self.config.network_config.use_actor_rnn:
             rnn_in = (embedding, dones)
             hidden, embedding = ScannedRNN()(hidden, rnn_in)
 
@@ -276,6 +276,14 @@ class GraphStackedMultiHeadAttention(nn.Module):
         # Make the given graph into jraph compatible format
         equivariant_nodes, _, edges, receivers, senders, _, n_node, n_edge, _ = graph
 
+        # G3 gives each position and velocity vector the same node type.
+        if self.config.network_config.gat_entity_type:
+            types = graph.non_equivariant_nodes[..., -1].astype(jnp.int32)
+            embedding = nn.Embed(self.config.derived_values.num_entity_types,
+                                 self.config.network_config.entity_type_embedding_dim)(types)
+            embedding = jnp.broadcast_to(embedding[..., None, :], equivariant_nodes.shape[:-1] + embedding.shape[-1:])
+            equivariant_nodes = jnp.concatenate([equivariant_nodes, embedding], axis=-1)
+
         num_time_steps, num_actors, num_nodes, rolling_memory_dim, *node_feature_dim = equivariant_nodes.shape
         _, _, num_edges, edge_feature_dim = edges.shape
         num_graph = num_time_steps * num_actors
@@ -379,7 +387,9 @@ class CriticRNN(nn.Module):
     def __call__(self, hidden, x):
         _w_s, graph, dones = x
 
-        if self.config.network_config.use_graph_attention_in_critic:
+        if self.config.network_config.critic_x_agg:
+            world_state = _w_s
+        elif self.config.network_config.use_graph_attention_in_critic:
             # this is target mpe specific
             agent_indices = graph.agent_indices
 

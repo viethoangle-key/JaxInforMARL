@@ -1,4 +1,5 @@
 """Train recurrent MAPPO for coverage and evaluate it on held-out layouts."""
+# python3 algorithm/coverage_ppo.py --static-obs --train-only --b1 --g1 --g2 --coverage-updates 976
 import os
 import sys
 from uuid import uuid4
@@ -15,14 +16,15 @@ from jax import block_until_ready
 
 from algorithm.marl_ppo import batchify, batchify_graph, make_train
 from config.config_format_conversion import config_to_dict
-from config.coverage_config import coverage_env_kwargs, coverage_parser, write_results
+from config.coverage_config import coverage_env_kwargs, coverage_network_config, coverage_parser, write_results
 from config.mappo_config import EnvConfig, EnvKwArgs, MAPPOConfig, TrainingConfig, WandbConfig
 from envs.coverage_mpe_env import CoverageMPEEnvironment, evaluate_coverage
 from envs.wrapper import LogWrapper, MPEWorldStateWrapper
 from model.actor_critic_rnn import GraphAttentionActorRNN, ScannedRNN
 
 
-def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
+def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
+                      reset_interval=0, carry_decay=1.0, action_repeat=1):
     actor = GraphAttentionActorRNN(env.action_space_for_agent(env.agent_labels[0]).n, config)
 
     @jax.jit
@@ -30,6 +32,9 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
         obs = batchify(env.get_observation(state), env.agent_labels, env.num_agents)
         graph = jax.tree.map(lambda x: x[None], env.get_graph(state))
         graph = batchify_graph(graph, env.agent_labels_to_index)
+        # Decay only the previous GRU state, before processing the new observation.
+        if carry_decay != 1.0:
+            hidden = hidden * carry_decay
         hidden, pi, features = actor.apply(params, hidden, (
             obs[None], jax.tree.map(lambda x: x[None], graph),
             jnp.zeros((1, env.num_agents), bool)))
@@ -45,9 +50,21 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
         key = jax.random.fold_in(jax.random.PRNGKey(903), layout)
         hidden = ScannedRNN.initialize_carry(env.num_agents, config.network_config.gru_hidden_dim)
 
+        # Hold the sampled action between decisions. Physics still runs every step.
+        initial_hidden = hidden
+        decisions = 0
+        remaining = 0
+        action = None
+
         def actions(state):
-            nonlocal hidden
-            action, hidden = actor_actions(state, hidden, key)
+            nonlocal hidden, decisions, remaining, action
+            if remaining == 0:
+                if reset_interval and decisions % reset_interval == 0:
+                    hidden = initial_hidden
+                action, hidden = actor_actions(state, hidden, key)
+                decisions += 1
+                remaining = action_repeat
+            remaining -= 1
             return action
 
         return actions
@@ -56,7 +73,7 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False):
 
 
 def main():
-    parser = coverage_parser(__doc__)
+    parser = coverage_parser(__doc__, rl=True)
     parser.add_argument("--run-name", help="name for W&B, the local checkpoint and evaluation CSV")
     parser.add_argument("--train-only", action="store_true", help="skip evaluation after saving the checkpoint")
     parser.add_argument("--coverage-updates", type=int, help="override the number of PPO updates")
@@ -78,6 +95,7 @@ def main():
     config = MAPPOConfig.create(
         EnvConfig("CoverageMPEEnvironment", ppo_env_kwargs),
         training,
+        network_config=coverage_network_config(args),
         wandb_config=WandbConfig(name=args.run_name or f"coverage-{uuid4().hex[:8]}", mode="online"),
     )
     static_env = CoverageMPEEnvironment(**env_kwargs)

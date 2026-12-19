@@ -1,4 +1,5 @@
 """Evaluate classical frontier search on held-out coverage layouts."""
+# python3 -m algorithm.coverage_fs --static-obs
 import numpy as np
 
 from config.coverage_config import coverage_env_kwargs, coverage_parser, write_results

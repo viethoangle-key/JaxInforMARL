@@ -1,4 +1,7 @@
-"""Export W&B metrics, config, launch arguments and saved training source per run."""
+"""Export history, config and source into output/wandb/vVERSION/.
+python3 scripts/export_wandb_runs.py --version 283 newitch123-lab/JaxInforMARL/wu5jfbgf
+Omit --version to store multiple runs by run ID until their versions are known.
+"""
 import argparse
 import csv
 import json
@@ -49,6 +52,7 @@ def export_run_details(run, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version")
     parser.add_argument("runs", nargs="+", metavar="ENTITY/PROJECT/RUN_ID")
     parser.add_argument("--metrics", nargs="+", default=[
         "returns", "total_loss", "value_loss", "actor_loss", "entropy", "approx_kl",
@@ -59,18 +63,23 @@ def main():
     ])
     args = parser.parse_args()
 
+    if args.version and (len(args.runs) != 1 or not args.version.removeprefix("v").isdecimal()):
+        parser.error("--version requires one version number and one W&B run")
+
     import wandb
 
     api = wandb.Api()
     output = Path("output/wandb")
-    output.mkdir(exist_ok=True)
     metrics = list(dict.fromkeys(args.metrics))
     columns = list(dict.fromkeys(["_step", "env_step", *metrics]))
 
     # Scan full history so metrics logged on different steps can share a CSV.
     for run_path in args.runs:
         run = api.run(run_path)
-        path = output / f"wandb_{'_'.join(run.path)}.csv"
+        name = "v" + args.version.removeprefix("v") if args.version else f"run-{run.id}"
+        folder = output / name
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"wandb_{'_'.join(run.path)}.csv"
         with path.open("w", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=columns)
             writer.writeheader()

@@ -115,6 +115,9 @@ class NetworkConfig(NamedTuple):
     graph_hidden_feature_dim: int = 16
 
     neural_ODE_config: NeuralODEConfig = NeuralODEConfig()
+    gat_entity_type: bool = False
+    critic_x_agg: bool = False
+    use_actor_rnn: bool = True
 
 
 class WandbConfig(NamedTuple):

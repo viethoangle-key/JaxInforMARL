@@ -1,4 +1,10 @@
-"""Compare coverage checkpoints, RL and FS, or reproduce the historical summaries."""
+"""Read exported results offline from the repository root.
+
+python3 scripts/eval_metrics.py --history
+python3 scripts/eval_metrics.py --history --b1
+python3 scripts/eval_metrics.py --training 253 278
+python3 scripts/eval_metrics.py --fs output/static-obs
+"""
 import argparse
 import csv
 import json
@@ -6,24 +12,28 @@ from pathlib import Path
 from statistics import mean
 
 output = Path(__file__).resolve().parents[1] / "output"
-roots = [output, output / "B1"]
+history_dir = output / "compare-versions" / "history"
 arenas = {"nano": (0.05, 0.05, 0.001), "mini": (0.25, 0.25, 0.005),
           "small": (0.5, 0.5, 0.01), "large": (5.4, 6, 0.01)}
 
 
-historical_runs = {183: "qutqqfbx", 191: "lpawkh51", 197: "2xiyaik7", 208: "5m8g17yc", 214: "xpkqdzdv", 225: "me7zrvqc"}
-
-
-def training(version, run):
-    # Weight each update by the number of synchronous episodes ending in it.
-    base = output / "wandb" / f"wandb_newitch123-lab_JaxInforMARL_{run}"
-    config = json.loads(base.with_name(base.name + "_config.json").read_text())["config"]
+def training(version):
+    # Each version directory contains one W&B export and its config.
+    folder = output / "wandb" / version
+    files = list(folder.glob("wandb_*.csv"))
+    if len(files) != 1:
+        raise ValueError(f"Expected one run in {folder}")
+    base = files[0]
+    config = json.loads(base.with_name(base.stem + "_config.json").read_text())["config"]
+    run = base.stem.split("_")[-1]
     horizon = config["coverage_env"]["max_steps"]
     train = config["training_config"]
     rollout = train["ppo_config"]["num_steps_per_update"]
     with base.with_suffix(".csv").open() as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == config["derived_values"]["num_updates"]
+    planned = config["derived_values"]["num_updates"]
+    if not 50 <= len(rows) <= planned:
+        raise ValueError(f"{run}: expected 50 to {planned} logged updates, got {len(rows)}")
     for i, row in enumerate(rows):
         assert int(row["_step"]) == i
         n = train["num_envs"] * (((i + 1) * rollout) // horizon - (i * rollout) // horizon)
@@ -39,19 +49,20 @@ def training(version, run):
         n = sum(r["episodes"] for r in window)
         wins = sum(r["wins"] for r in window)
         steps = sum(r["wins"] * float(r["steps_to_completion"] or 0) for r in window)
-        result = dict(version=version, horizon=horizon, last_update=end - 1, episodes=n, wins=wins,
+        result = dict(version=version, run=run, horizon=horizon, last_update=end - 1, episodes=n, wins=wins,
+                      planned_updates=planned, logged_updates=len(rows),
                       completion=wins/n, steps=steps/wins if wins else None)
         for key in ("coverage_fraction", "remaining_cells", "episode_collisions"):
             result[key] = sum(float(r[key]) * r["episodes"] for r in window) / n
-        for key in ("returns", "entropy", "critic_grad_norm", "explained_variance"):
+        for key in ("returns", "total_loss", "entropy", "critic_grad_norm", "explained_variance"):
             result[key] = mean(float(r[key]) for r in window)
         yield result
 
 
-def history_trace(root, version, env, deterministic, limit, first_finish):
+def history_trace(suffix_dir, version, env, deterministic, limit, first_finish):
     # Align layout 0 with the benchmark cutoff and exclude post-completion frames.
     suffix = "" if deterministic else "-stochastic"
-    path = root / "logs" / f"v{version}_log-{env}-debug-agents{suffix}.txt"
+    path = output / "logs" / f"v{version}{suffix_dir}" / f"v{version}_log-{env}-debug-agents{suffix}.txt"
     lines = [line for line in path.read_text().splitlines() if " agent=" in line]
     assert len(lines) == 3 * limit
     lines = lines[:3 * int(first_finish or limit)]
@@ -69,10 +80,10 @@ def history_trace(root, version, env, deterministic, limit, first_finish):
                 mean_embedding=mean(field(line, "graph_embedding_norm") for line in lines))
 
 
-def evaluation(root, version, horizon):
+def evaluation(suffix_dir, version, horizon):
     for env, limit in dict(nano=25, mini=100, small=100, large=2000).items():
         # Pair by layout ID even if CSV rows were reordered.
-        with (root / "benchmarks" / f"v{version}_{env}.csv").open() as handle:
+        with (output / "benchmark" / f"v{version}{suffix_dir}" / f"v{version}_{env}.csv").open() as handle:
             rows = list(csv.DictReader(handle))
         pairs = {(int(r["layout"]), r["deterministic"]): r for r in rows}
         assert len(pairs) == len(rows) == 40
@@ -91,19 +102,20 @@ def evaluation(root, version, horizon):
             for key in ("steps_to_completion", "seconds_to_full"):
                 result[key] = mean(float(r[key]) for r in success) if success else None
             result["layout0_boundary"] = group[0]["boundary_hits"]
-            result.update(history_trace(root, version, env, mode == "True", limit, group[0]["steps_to_completion"]))
+            result.update(history_trace(suffix_dir, version, env, mode == "True", limit, group[0]["steps_to_completion"]))
             yield result
 
 
 
-def history(root):
-    # Rebuild the original training and evaluation tables from local exports.
-    rows = [row for version, run in historical_runs.items() for row in training(version, run)]
+def history(b1):
+    # The original six runs used three different episode limits for the paired eval.
+    rows = [row for v in (183, 191, 197, 208, 214, 225) for row in training(f"v{v}")]
     horizons = {r["version"]: r["horizon"] for r in rows}
-    if root == output:
-        save(root / "coverage_training_summary.csv", rows)
-    rows = [row for v in (208, 214, 225) for row in evaluation(root, v, horizons[v])]
-    save(root / "coverage_evaluation_summary.csv", rows)
+    if not b1:
+        save(history_dir / "coverage_training_summary.csv", rows)
+    suffix = "-b1" if b1 else ""
+    rows = [row for v in (208, 214, 225) for row in evaluation(suffix, v, horizons[f"v{v}"])]
+    save(history_dir / ("b1-evaluation.csv" if b1 else "coverage_evaluation_summary.csv"), rows)
 
 
 def compare_fs(directory):
@@ -132,9 +144,21 @@ def compare_fs(directory):
         print(f"| {label} | {len(times)}/{len(rows)} | {seconds} | {collisions} | {coverage:.1f}% |")
 
 
-def read_runs(root, version, env):
-    with (root / "benchmarks" / f"{version}_{env}.csv").open() as handle:
+def read_runs(version, env, other, suffix=""):
+    # v253 was evaluated three times. Keep each original pairing reproducible.
+    folder = output / "benchmark" / (version + suffix)
+    paired = folder / f"with-{other}"
+    if paired.is_dir():
+        folder = paired
+    paths = list(folder.glob(f"*_{env}.csv"))
+    if len(paths) != 1:
+        raise ValueError(f"Expected one {env} CSV in {folder}")
+    with paths[0].open() as handle:
         rows = list(csv.DictReader(handle))
+    # Evaluation variants share the same W&B artifact.
+    artifact = version.split("-")[0]
+    if any(r["environment"] != env or not r["artifact"].endswith(f":{artifact}") for r in rows):
+        raise ValueError(f"Unexpected artifact or arena for {version}/{env}")
     runs = {(r["deterministic"], int(r["layout"])): r for r in rows}
     if not runs or len(runs) != len(rows):
         raise ValueError(f"Empty data or duplicate layout/mode: {version} {env}")
@@ -144,9 +168,9 @@ def read_runs(root, version, env):
     return runs
 
 
-def trace(root, version, env, mode):
+def trace(suffix_dir, version, env, mode):
     suffix = "" if mode == "True" else "-stochastic"
-    path = root / "logs" / f"{version}_log-{env}-debug-agents{suffix}.txt"
+    path = output / "logs" / f"{version}{suffix_dir}" / f"{version}_log-{env}-debug-agents{suffix}.txt"
     width, height, radius = arenas[env]
     last_hit = [False] * 3
     stationary = after_hit = outward = 0
@@ -171,44 +195,49 @@ def trace(root, version, env, mode):
     return after_hit, outward, stationary
 
 
-def compare(tag, variants, folder):
-    # Legacy experiments reuse weights. Retrained policies share only the layouts.
-    labels = [v.replace("-", "_") for v in variants] if tag else ("base", "b1")
+def compare(versions=None):
+    # The historical B1 test reused the same weights with different boundary physics.
+    labels = versions or ("base", "b1")
     fields = ("scenario", "environment", "reachable")
-    if not tag:
-        fields += ("artifact",)
     for env in arenas:
-        for version in ([tag] if tag else ("v208", "v214", "v225")):
-            if tag:
-                pair = [read_runs(folder, f"coverage-{name}-{tag}", env) for name in variants]
+        for version in ([None] if versions else ("v208", "v214", "v225")):
+            if versions:
+                # Only a two-version comparison uses the historical paired copies of v253.
+                others = versions[::-1] if len(versions) == 2 else [""] * len(versions)
+                datasets = [read_runs(v, env, other) for v, other in zip(versions, others)]
             else:
-                pair = [read_runs(root, version, env) for root in roots]
-            if pair[0].keys() != pair[1].keys():
-                raise ValueError(f"Different layout IDs: {version} {env}")
-            for mode in ("True", "False"):
-                keys = [k for k in pair[0] if k[0] == mode]
-                for key in keys:
-                    if any(pair[0][key][f] != pair[1][key][f] for f in fields):
-                        raise ValueError(f"Unmatched layout: {env} {key}")
+                datasets = [read_runs(version, env, "", suffix) for suffix in ("", "-b1")]
+            reference = datasets[0]
+            for label, data in zip(labels[1:], datasets[1:]):
+                if data.keys() != reference.keys():
+                    raise ValueError(f"Different layout IDs: {label} {env}")
+                for key in reference:
+                    if any(reference[key][f] != data[key][f] for f in fields):
+                        raise ValueError(f"Unmatched layout: {label} {env} {key}")
 
-                # Compare time only where both policies finished.
-                both = [k for k in keys if all(data[k]["completed"] == "True" for data in pair)]
-                row = dict(environment=env, deterministic=mode, layouts=len(keys), both_completed=len(both))
-                if not tag:
+            # Use the same successful layouts for comparable completion times.
+            for mode in ("True", "False"):
+                keys = [k for k in reference if k[0] == mode]
+                common = [k for k in keys if all(data[k]["completed"] == "True" for data in datasets)]
+                row = dict(environment=env, deterministic=mode, layouts=len(keys))
+                row["both_completed" if len(labels) == 2 else "all_completed"] = len(common)
+                if not versions:
                     row["version"] = version
-                for label, root, data in zip(labels, roots, pair):
+                for label, data in zip(labels, datasets):
                     wins = [k for k in keys if data[k]["completed"] == "True"]
                     row[label + "_wins"] = len(wins)
                     for field in ("coverage_fraction", "boundary_hits", "obstacle_hits", "max_steps_without_progress"):
                         row[label + "_" + field] = mean(float(data[k][field]) for k in keys)
-                    if tag:
+                    if versions:
                         if env == "mini":
                             row[label + "_wins_by_50"] = sum(float(data[k]["steps_to_completion"]) <= 50 for k in wins)
                         for field in ("seconds_to_full", "steps_to_completion"):
-                            row[label + "_paired_" + field] = mean(float(data[k][field]) for k in both) if both else None
+                            if len(labels) != 2:
+                                row[label + "_" + field] = mean(float(data[k][field]) for k in wins) if wins else None
+                            row[label + "_paired_" + field] = mean(float(data[k][field]) for k in common) if common else None
                     else:
-                        row[label + "_paired_seconds_sum"] = sum(float(data[k]["seconds_to_full"]) for k in both)
-                        hits, outward, stationary = trace(root, version, env, mode)
+                        row[label + "_paired_seconds_sum"] = sum(float(data[k]["seconds_to_full"]) for k in common)
+                        hits, outward, stationary = trace("-b1" if label == "b1" else "", version, env, mode)
                         row[label + "_trace_followups"] = hits
                         row[label + "_trace_outward"] = outward
                         row[label + "_trace_stationary"] = stationary
@@ -216,6 +245,7 @@ def compare(tag, variants, folder):
 
 
 def save(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=dict.fromkeys(k for row in rows for k in row))
         writer.writeheader()
@@ -225,51 +255,21 @@ def save(path, rows):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--group", choices=["G1", "G2", "steps"], default="G1")
     parser.add_argument("--history", action="store_true")
     parser.add_argument("--b1", action="store_true")
     parser.add_argument("--fs", type=Path)
-    parser.add_argument("tag", nargs="?")
-    parser.add_argument("runs", nargs="*")
+    parser.add_argument("--training", nargs="+", metavar="VERSION")
     args = parser.parse_args()
     if args.fs:
-        raise SystemExit(compare_fs(args.fs))
-    if args.history:
-        raise SystemExit(history(roots[int(args.b1)]))
-
-    variants = {"G1": ("b1", "b1-g1"), "G2": ("b1-g1", "b1-g1-g2"),
-                "steps": ("b1-g1-4m", "b1-g1-8m")}[args.group]
-    folder = output / args.group
-    names = [v.upper().replace("-", "+") for v in variants]
-    if args.group != "G1" and not args.tag:
-        parser.error("Supply the checkpoint pair tag")
-    if len(args.runs) not in (0, 2):
-        parser.error("Supply both run IDs together")
-
-    # Check training configs before labelling the exported histories.
-    if args.runs:
-        summaries = []
-        for label, run in zip(names, args.runs):
-            run = run.split("/")[-1]
-            path = output / "wandb" / f"wandb_newitch123-lab_JaxInforMARL_{run}_config.json"
-            env = json.loads(path.read_text())["config"]["coverage_env"]
-            if (env["normalize_observation"], env.get("normalize_graph", False)) != ("G1" in label, "G2" in label):
-                parser.error(f"{run} does not match {label}")
-            windows = list(training(label, run))
-            if args.group == "steps" and windows[-1]["last_update"] + 1 != (976 if label.endswith("4M") else 1952):
-                parser.error(f"Unexpected update count for {label}")
-            summaries.extend(dict(run=run, **window) for window in windows)
-            print(f"{label} {run} final 50 updates: {windows[-1]['completion']:.2%}")
-        save(folder / f"training-{args.tag}.csv", summaries)
-
-    # Keep each checkpoint pair in a separate file.
-    rows = list(compare(args.tag, variants, folder))
-    if args.tag:
-        save(folder / f"comparison-{args.tag}.csv", rows)
-        print("Env    Mode", *names, "(completed/layouts)")
-        keys = [v.replace("-", "_") + "_wins" for v in variants]
-        for row in rows:
-            mode = "D" if row["deterministic"] == "True" else "S"
-            print(f"{row['environment']:6} {mode}    ", *(f"{row[k]}/{row['layouts']}" for k in keys))
+        compare_fs(args.fs)
+    elif args.history:
+        history(args.b1)
+    elif args.training:
+        versions = [v.removeprefix("v") for v in args.training]
+        if not all(v.isdecimal() for v in versions):
+            parser.error("Expected numeric versions")
+        names = ["v" + v for v in versions]
+        rows = [row for name in names for row in training(name)]
+        save(output / "compare-versions" / "-".join(names) / "training.csv", rows)
     else:
-        save(roots[1] / "comparison.csv", rows)
+        save(history_dir / "b-vs-b1.csv", list(compare()))

@@ -82,11 +82,13 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
     def __init__(self, arena_width=5.4, arena_height=6.0, cell_resolution=0.8,
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
-                 stop_at_boundary=False, normalize_observation=False, normalize_graph=False, **kwargs):
+                 stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
+                 global_map_sharing=False, **kwargs):
         self.debug = debug
         self.stop_at_boundary = stop_at_boundary
         self.normalize_observation = normalize_observation
         self.normalize_graph = normalize_graph
+        self.global_map_sharing = global_map_sharing
         if robot_radius <= 0:
             raise ValueError("Robot radius must be positive")
         self.ROBOT_RADIUS = robot_radius
@@ -243,7 +245,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
     def exchange_maps(self, positions, radii, maps):
         # Apply Eq. 37 to each direct peer's pre-exchange map.
-        in_range = jnp.linalg.norm(positions[:, None] - positions, axis=-1) < radii[:, None]
+        if self.global_map_sharing:
+            in_range = jnp.ones((self.num_agents, self.num_agents), dtype=bool)
+        else:
+            in_range = jnp.linalg.norm(positions[:, None] - positions, axis=-1) < radii[:, None]
 
         def merge(peer, local):
             incoming = maps[peer]

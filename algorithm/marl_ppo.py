@@ -253,6 +253,14 @@ def get_actor_init_input(config: MAPPOConfig, env):
     )
 
 
+def pool_agent_features(actor_obs, obs_dim, num_agents):
+    # Pool only GAT features within each environment before PPO shuffles actors.
+    features = actor_obs[0, :, obs_dim:]
+    by_agent = features.reshape(num_agents, -1, features.shape[-1])
+    pooled = jax.lax.stop_gradient(by_agent.mean(axis=0))
+    return jnp.tile(pooled, (num_agents, 1))
+
+
 def get_critic_init_input(config: MAPPOConfig, env, graph_init):
     num_actors = config.derived_values.num_actors
 
@@ -261,7 +269,8 @@ def get_critic_init_input(config: MAPPOConfig, env, graph_init):
             (
                 1,
                 num_actors,
-                env.world_state_size(),
+                config.network_config.graph_hidden_feature_dim if config.network_config.critic_x_agg
+                else env.world_state_size(),
             )
         ),
         graph_init,
@@ -502,6 +511,8 @@ def _env_step(
     # swap axes to (num_agents, num_envs, world_state_size) before reshaping to (num_actors, world_state_size)
     world_state = last_obs["world_state"].swapaxes(0, 1)
     world_state = world_state.reshape((config.derived_values.num_actors, -1))
+    if config.network_config.critic_x_agg:
+        world_state = pool_agent_features(actor_obs, obs_batch.shape[-1], env.num_agents)
     cr_in = (
         world_state[None, :],
         graph_network_input,
@@ -932,6 +943,14 @@ def ppo_single_update(
     last_world_state = last_world_state.reshape((config.derived_values.num_actors, -1))
     graph_batch = batchify_graph(last_graph, env.agent_labels_to_index)
     graph_network_input = jax.tree.map(lambda x: x[None, ...], graph_batch)
+    # Bootstrap G5 from the final observation without advancing the rollout carry.
+    if config.network_config.critic_x_agg:
+        obs = batchify(last_obs, env.agent_labels, config.derived_values.num_actors)
+        _, _, actor_obs = actor_network.apply(
+            train_states.actor_train_state.params, h_states.actor_hidden_state,
+            (obs[None], graph_network_input, last_done[None]),
+        )
+        last_world_state = pool_agent_features(actor_obs, obs.shape[-1], env.num_agents)
     cr_in = (
         last_world_state[None, :],
         graph_network_input,

@@ -1,6 +1,56 @@
-# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G6
+# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G5
 
-Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026.
+Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026, G2 và thời gian train ngày 19/12/2026.
+
+## Mục lục
+
+- [Định nghĩa các cấu hình](#định-nghĩa-các-cấu-hình)
+- [Artifact và experiment](#artifact-và-experiment)
+- [1. Tôi đã đổi gì trước khi train đến B?](#1-tôi-đã-đổi-gì-trước-khi-train-đến-b)
+- [2. B học được gì trên Mini?](#2-b-học-được-gì-trên-mini)
+- [3. Vì sao policy khó chuyển sang kích thước khác?](#3-vì-sao-policy-khó-chuyển-sang-kích-thước-khác)
+- [4. Từ B1 đến G5, mỗi thử nghiệm trả lời câu hỏi nào?](#4-từ-b1-đến-g5-mỗi-thử-nghiệm-trả-lời-câu-hỏi-nào)
+- [5. G1 giúp được gì sau khi train lại?](#5-g1-giúp-được-gì-sau-khi-train-lại)
+- [6. Train G2 hay G1 8M?](#6-train-g2-hay-g1-8m)
+- [Phụ lục A. Kết quả eval ban đầu trên layout 0](#phụ-lục-a-kết-quả-eval-ban-đầu-trên-layout-0)
+- [Phụ lục B. Tái lập số liệu](#phụ-lục-b-tái-lập-số-liệu)
+- [Phụ lục C. Câu hỏi gốc](#phụ-lục-c-câu-hỏi-gốc)
+
+## Định nghĩa các cấu hình
+
+| Mã | Cờ Python | Thay đổi |
+|---|---|---|
+| B | Mặc định | Phạt theo số ô còn lại và va chạm. Sau khi phủ hết, đội nhận thưởng mỗi bước đến hết episode train. |
+| B1 | `--b1` | Khi chạm biên, triệt tiêu thành phần vận tốc hướng ra ngoài. |
+| G1 | `--g1` | Chuẩn hóa XY theo arena, vận tốc theo tốc độ tối đa và goal tương đối theo kích thước ô. |
+| G2 | `--g2` | Chuẩn hóa vị trí tương đối và độ dài cạnh trong graph theo kích thước ô, vận tốc tương đối theo tốc độ tối đa. |
+| G3 | `--g3` | Thêm embedding phân biệt robot và vật cản vào node của GAT. |
+| G4 | `--g4` | Dùng actor MLP sau GAT trong cả train và eval. Critic vẫn dùng GRU. |
+| G5 | `--g5` | Critic nhận $X_{\mathrm{agg}}$, trung bình các embedding GAT của robot trong cùng environment. |
+
+Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](scripts/eval.sh), `--exp-name b1`, `g1`, `g2` lần lượt bật B1, B1 + G1, B1 + G1 + G2. Từ G3, mỗi tên chỉ thêm các mã được ghi vào nền B1 + G1 + G2. Ví dụ `g3-g5` bật G3 và G5, actor vẫn dùng GRU. Thêm `--g4` để tắt GRU của actor.
+
+[A1–A6](#64-a1a6-kiểm-tra-điều-gì-trên-cùng-checkpoint) là các phép thử lúc eval trên checkpoint đã train.
+
+## Artifact và experiment
+
+| Artifact | Experiment | Arena train | H | Budget | W&B run |
+|---|---|---|---:|---:|---|
+| v177 | A · chưa eval | Small | 100 | 2M | `em0wmw32` |
+| v183 | B | Mini | 100 | 2M | `qutqqfbx` |
+| v191 | B | Mini | 60 | 2M | `lpawkh51` |
+| v197 | B | Mini | 50 | 2M | `2xiyaik7` |
+| v208 | B | Mini | 50 | 4M | `5m8g17yc` |
+| v214 | B | Mini | 30 | 2M | `xpkqdzdv` |
+| v225 | B | Mini | 20 | 4M | `me7zrvqc` |
+| v241 | B1 | Mini | 50 | 4M | `odxiy1bq` |
+| v253 | B1 + G1 | Mini | 50 | 4M | `hzdfoakc` |
+| v278 | B1 + G1 | Mini | 50 | 8M dự kiến | `mr7j35t6` |
+| v283 | B1 + G1 + G2 | Mini | 50 | 4M | `wu5jfbgf` |
+
+H là giới hạn bước mỗi episode. Run v278 bị gián đoạn ở khoảng 7,46M bước theo log. v177 là `coverage-v1.4-defaultStaticObs-smallMaxSteps100`. Các thư mục `v208-b1`, `v214-b1` và `v225-b1` chứa kết quả eval lại weight B với B1 bật, không có run train riêng.
+
+**Trên Large stochastic, reset GRU mỗi bước giúp v283 hoàn thành 17/20 layout, so với 2/20 ở baseline.** Số lần đụng vật cản cũng tăng. Mục 6.4 trình bày cách kiểm tra ảnh hưởng của bộ nhớ GRU và tần suất ra quyết định.
 
 **Sau khi train lại, B1 + G1 hoàn thành 16/20 layout Nano và 18/20 Small ở chế độ deterministic.** B1 đạt lần lượt 0/20 và 12/20. Trên Mini, B1 vẫn hoàn thành nhiều layout hơn. Trên Large, cả hai đều hết giờ ở cả 20 layout. Mục 5 so sánh hai run.
 
@@ -29,12 +79,12 @@ Cả 6 run có cùng seed 1, grid 5 × 5, arena 0,25 × 0,25 m, robot radius 0,0
 
 | Artifact và log | Max steps | Train | Hoàn thành | Phủ | Ô còn | Bước hoàn thành |
 |---|---:|---:|---:|---:|---:|---:|
-| [v183](output/wandb/wandb_newitch123-lab_JaxInforMARL_qutqqfbx.csv) | 100 | 2M | 16,70% | 90,76% | 2,12 | 76,16 |
-| [v191](output/wandb/wandb_newitch123-lab_JaxInforMARL_lpawkh51.csv) | 60 | 2M | 6,31% | 87,37% | 2,90 | 49,88 |
-| [v197](output/wandb/wandb_newitch123-lab_JaxInforMARL_2xiyaik7.csv) | 50 | 2M | 12,04% | 90,41% | 2,20 | 41,91 |
-| [v208](output/wandb/wandb_newitch123-lab_JaxInforMARL_5m8g17yc.csv) | 50 | 4M | **92,48%** | **99,52%** | **0,11** | 36,12 |
-| [v214](output/wandb/wandb_newitch123-lab_JaxInforMARL_xpkqdzdv.csv) | 30 | 2M | 21,69% | 92,29% | 1,77 | 27,47 |
-| [v225](output/wandb/wandb_newitch123-lab_JaxInforMARL_me7zrvqc.csv) | 20 | 4M | 2,21% | 82,31% | 4,07 | 19,00 |
+| [v183](output/wandb/v183/wandb_newitch123-lab_JaxInforMARL_qutqqfbx.csv) | 100 | 2M | 16,70% | 90,76% | 2,12 | 76,16 |
+| [v191](output/wandb/v191/wandb_newitch123-lab_JaxInforMARL_lpawkh51.csv) | 60 | 2M | 6,31% | 87,37% | 2,90 | 49,88 |
+| [v197](output/wandb/v197/wandb_newitch123-lab_JaxInforMARL_2xiyaik7.csv) | 50 | 2M | 12,04% | 90,41% | 2,20 | 41,91 |
+| [v208](output/wandb/v208/wandb_newitch123-lab_JaxInforMARL_5m8g17yc.csv) | 50 | 4M | **92,48%** | **99,52%** | **0,11** | 36,12 |
+| [v214](output/wandb/v214/wandb_newitch123-lab_JaxInforMARL_xpkqdzdv.csv) | 30 | 2M | 21,69% | 92,29% | 1,77 | 27,47 |
+| [v225](output/wandb/v225/wandb_newitch123-lab_JaxInforMARL_me7zrvqc.csv) | 20 | 4M | 2,21% | 82,31% | 4,07 | 19,00 |
 
 | Artifact | Return | Entropy | Explained variance | Critic grad norm | Obstacle hits/episode |
 |---|---:|---:|---:|---:|---:|
@@ -127,26 +177,26 @@ Một hit được đếm theo robot và bước. Một robot đẩy liên tục
 
 ### 3.3. Sampling giúp thoát một số tình huống kẹt
 
-- **Small.** Tổng số lượt thành công tăng từ 11/60 lên 19/60. Riêng [v225](output/benchmarks/v225_small.csv), 6 layout thành công cả hai cách, 7 chỉ S, 2 chỉ D và 5 đều thất bại. So sánh trên cùng layout cho thấy có lợi và có hại tùy tình huống. Thời gian trung bình S cao hơn không đủ để kết luận S chậm hơn do tập lượt thành công khác nhau.
+- **Small.** Tổng số lượt thành công tăng từ 11/60 lên 19/60. Riêng [v225](output/benchmark/v225/v225_small.csv), 6 layout thành công cả hai cách, 7 chỉ S, 2 chỉ D và 5 đều thất bại. So sánh trên cùng layout cho thấy có lợi và có hại tùy tình huống. Thời gian trung bình S cao hơn không đủ để kết luận S chậm hơn do tập lượt thành công khác nhau.
 - **Large.** Với v208, S tăng coverage trên 16/20 layout, giảm trên 2 và giữ nguyên trên 2. Với v214 tỷ lệ tương ứng là 18/1/1, v225 là 9/0/11. Không có lượt nào hoàn thành. Trên v214 và v225, S còn làm tăng số obstacle hits trung bình.
 - **Nano.** S cải thiện coverage v208 gần 20 điểm phần trăm nhưng vẫn có trung bình 69,3 lần chạm biên trên tối đa 75 lượt hành động của robot. Đổi cách chọn action chưa giải quyết được vấn đề vật lý ở scale này.
 - **Mini.** Cả ba policy đều có thời gian hoàn thành trung bình D thấp hơn S trên tập thành công. Với v208 và v225, cả hai chế độ đều thành công trên đủ 20 layout.
 
 ### 3.4. Trace trên layout 0 giải thích được gì?
 
-1. **Xác nhận kẹt biên.** [v208 Nano D](output/logs/v208_log-nano-debug-agents.txt) có 73/75 lượt robot bị clip ở biên. 63 lượt có displacement bằng 0 theo độ chính xác log dù velocity đầu bước khác 0. Ví dụ bước 25, agent 2 ở x=0,049 m, xác suất RIGHT 0,99851 và displacement bằng 0. [Environment](envs/coverage_mpe_env.py) clip displacement nhưng vẫn giữ thành phần velocity hướng ra ngoài nếu không gặp obstacle. Đây là cơ chế cụ thể cần kiểm tra bằng thí nghiệm sửa velocity.
-2. **Xác nhận va chạm lặp.** [v214 Small D](output/logs/v214_log-small-debug-agents.txt) có 94 obstacle hits. [Cùng layout với S](output/logs/v214_log-small-debug-agents-stochastic.txt) giảm còn 15, nhưng chỉ phủ thêm một ô (16 lên 17/23). Sampling giúp thoát một số hành động lặp, chưa đủ để đảm bảo hoàn thành.
+1. **Xác nhận kẹt biên.** [v208 Nano D](output/logs/v208/v208_log-nano-debug-agents.txt) có 73/75 lượt robot bị clip ở biên. 63 lượt có displacement bằng 0 theo độ chính xác log dù velocity đầu bước khác 0. Ví dụ bước 25, agent 2 ở x=0,049 m, xác suất RIGHT 0,99851 và displacement bằng 0. [Environment](envs/coverage_mpe_env.py) clip displacement nhưng vẫn giữ thành phần velocity hướng ra ngoài nếu không gặp obstacle. Đây là cơ chế cụ thể cần kiểm tra bằng thí nghiệm sửa velocity.
+2. **Xác nhận va chạm lặp.** [v214 Small D](output/logs/v214/v214_log-small-debug-agents.txt) có 94 obstacle hits. [Cùng layout với S](output/logs/v214/v214_log-small-debug-agents-stochastic.txt) giảm còn 15, nhưng chỉ phủ thêm một ô (16 lên 17/23). Sampling giúp thoát một số hành động lặp, chưa đủ để đảm bảo hoàn thành.
 3. **Layout 0 không đại diện Large.** Cả 6 trace Large ở layout 0 đều có 0 obstacle hits, trong khi trung bình trên 20 layout dao động từ 474 đến 1.237 hits. Không thể loại trừ va chạm chỉ dựa trên GIF đầu tiên. Trace của cả 6 lượt Large vẫn thấy đủ 2 robot khác ở mọi bước, nên không thể giải thích các ca này bằng mất kết nối robot. Chưa có dữ liệu từng robot cho 19 layout còn lại.
 4. **GRU và GAT.** Ở layout 0 deterministic, mean hidden-state norm từ Mini sang Large tăng 3,26 → 6,55 (v208), 2,34 → 6,97 (v214), 2,19 → 7,11 (v225). Mean graph-embedding norm tương ứng 0,73 → 0,79, 0,65 → 0,55, 0,47 → 0,38. Chưa có bằng chứng GAT đồng loạt tăng biên độ. Norm GRU lớn hơn có thể liên quan tới input hoặc rollout dài hơn. Cần so sánh cùng số bước đầu và phân phối activation trước khi kết luận GRU bão hòa.
 5. **Sai khác khi chạy lại.** Ba cặp Large có boundary hits ở CSV và trace lần lượt là 5.051/5.053 (v208 D), 642/648 (v214 D), 737/733 (v225 S). Chưa xác định nguyên nhân. CSV và trace chạy riêng. Nếu cần so sánh chính xác từng bước, hãy ghi action và metric trong cùng rollout. Các thống kê 20 layout ở đây lấy từ CSV.
 
-## 4. Từ B1 đến G6, mỗi thử nghiệm trả lời câu hỏi nào?
+## 4. Từ B1 đến G5, mỗi thử nghiệm trả lời câu hỏi nào?
 
 ### B1. Robot có thoát kẹt nếu sửa vận tốc ở biên?
 
 Khi robot đâm chéo vào tường, B giữ cả phần vận tốc hướng xuyên qua tường dù vị trí đã bị chặn. B1 đưa thành phần đó về 0 và giữ vận tốc dọc tường. Có thể bật thay đổi này bằng `--b1`.
 
-[Đối chiếu B và B1 với cùng weight cũ](output/B1/comparison.csv) cho thấy ở trace v208 Nano D, số lần vận tốc còn hướng ra ngoài sau khi chạm biên giảm từ 70 xuống 0. Tuy vậy, robot vẫn có thể tiếp tục chọn action đẩy vào tường. Trung bình trên 20 layout, số lần chạm biên chỉ giảm từ 72,4 xuống 67,15.
+[Đối chiếu B và B1 với cùng weight cũ](output/compare-versions/history/b-vs-b1.csv) cho thấy ở trace v208 Nano D, số lần vận tốc còn hướng ra ngoài sau khi chạm biên giảm từ 70 xuống 0. Tuy vậy, robot vẫn có thể tiếp tục chọn action đẩy vào tường. Trung bình trên 20 layout, số lần chạm biên chỉ giảm từ 72,4 xuống 67,15.
 
 | Env | v208 B → B1 | v214 B → B1 | v225 B → B1 |
 |---|---:|---:|---:|
@@ -163,7 +213,7 @@ Mỗi cặp vẫn là số lượt thành công D / S trên 20 layout. B1 sửa 
 
 **G2** áp dụng cùng cách quy đổi cho vị trí tương đối, vận tốc tương đối và khoảng cách trên cạnh của graph. Nếu G1 giúp actor hiểu goal nhưng thông tin về robot và vật cản vẫn phụ thuộc đơn vị mét, so sánh G2 với G1 sẽ cho biết chuẩn hóa graph có giúp thêm hay không.
 
-Khối đầu minh họa G1 với `N_NEAREST_UNEXPLORED = 1` và sáu chiều input. Khối sau là đề xuất G2.
+Khối đầu minh họa G1 với `N_NEAREST_UNEXPLORED = 1` và sáu chiều input. Khối sau minh họa G2, bật bằng `--g2` khi train và eval v283.
 
 ```python
 # Normalize coordinates and velocity at the network input.
@@ -186,23 +236,25 @@ Thêm entity type vào embedding của mỗi node trong actor GAT. So với G2, 
 
 Trong [GraphStackedMultiHeadAttention](model/actor_critic_rnn.py), actor GAT lấy equivariant nodes nhưng bỏ qua non-equivariant nodes chứa entity type. Appendix E.2 gợi ý kiểm tra sensing radius theo quy mô chuyển động của agent.
 
-### G4. Policy có học cách điều khiển khi kích thước ô thay đổi?
+### G4. Actor có cần GRU để tránh vật cản?
 
-Trước tiên, train trên grid 5 × 5 với c lấy từ 0,025, 0,04, 0,05, 0,075 và 0,1 m. Giữ robot radius/c = 0,1 rồi eval thêm ở các giá trị c chưa gặp. Tiếp theo, thêm α vào observation và so với lần train đa kích thước vừa rồi. Hai lần chạy giúp tách lợi ích của việc gặp nhiều kích thước khỏi lợi ích của việc biết trước mỗi action đi được tối đa bao nhiêu ô.
+G4 bỏ GRU của actor ngay từ lúc train và giữ nguyên GRU của critic. A2 và A4 vẫn chạy actor GRU đã train, chỉ reset bộ nhớ khi eval. So hai run có cùng cấu hình ngoài G4 trên cùng layout để kiểm tra completion, số lần va chạm và thời gian phủ hết bản đồ.
 
-Một đối chứng bổ sung là giữ cùng quãng đường tối đa theo ô giữa hai lần ra quyết định. Trên Large có thể thử lặp một action qua nhiều bước vật lý và dừng sớm khi có va chạm hoặc đổi goal. Trên Nano một bước đã đi được 1,5 ô, nên phải giảm dt điều khiển hoặc tốc độ để thử cùng α. Cần giữ giới hạn 0,15 m/s và báo cáo thời gian mô phỏng để tránh đánh đồng một quyết định với một bước vật lý.
+### G5. Critic có dự đoán tốt hơn khi dùng embedding của cả đội?
 
-### G5. Policy có phủ được bản đồ khi chỉ nhìn thấy vài ô?
+[Critic mặc định](model/actor_critic_rnn.py) cộng đặc trưng node trước khi đưa qua mạng. Hai bố trí vật cản khác nhau có thể cho cùng tổng vị trí tương đối. G5 dùng GAT của actor để tổng hợp thông tin lân cận cho từng robot trước, rồi lấy trung bình theo robot như InforMARL §3.3.
 
-Trên cùng grid, thử thay đổi sensing radius và communication radius trong khoảng 2–4 ô. Sau đó mới đổi grid và eval lại với bán kính thực tế 2 m. Theo dõi riêng tác động của vùng nhìn, số node và kích thước robot. Đây là những yếu tố cùng thay đổi khi chuyển từ Mini sang Large.
+$$
+X_{\mathrm{agg}} = \frac{1}{N} \sum_{i=1}^{N} x_{\mathrm{agg}}^{(i)}
+$$
 
-### G6. Critic có ước lượng tốt hơn khi biết tiến độ và thời gian?
+[MAPPO](algorithm/marl_ppo.py) tính riêng từng environment trước khi shuffle minibatch. Critic dùng lại embedding với `stop_gradient`, nên chỉ actor loss cập nhật GAT. So `g3` với `g3-g5` ở cùng budget để đo ảnh hưởng của G5.
 
-Cùng còn một ô, đội có thể nhận thêm nhiều bước thưởng +15 nếu còn 30 bước, trong khi chỉ còn một cơ hội nhận thưởng nếu sắp hết giờ. Critic cần phân biệt hai tình huống này để dự đoán return.
+### Các hướng chưa triển khai
 
-[CriticRNN](model/actor_critic_rnn.py) mặc định bỏ qua `_w_s` và cộng đặc trưng node. Critic phải suy ra coverage và thời gian còn lại từ lịch sử. Đây là một giả thuyết giải thích gradient lớn, chưa được kiểm chứng bằng thí nghiệm tách biến. Nếu thêm hai đặc trưng `remaining / reachable.sum()` và `state.step / max_steps`, cần nối vào đầu vào thực sự của critic. Chỉ sửa world-state wrapper sẽ chưa đủ.
-
-Thử riêng mean pooling và so sánh explained variance, gradient trước clipping và completion ở cùng deadline. Thay phép cộng bằng trung bình trên raw nodes khác với cách InforMARL lấy trung bình sau khi tổng hợp thông tin của từng agent.
+- **Multi-scale training**. Giữ grid 5 × 5, thay đổi kích thước ô và eval ở các kích thước chưa gặp.
+- **Sensing và communication**. Thay đổi từng bán kính trên cùng grid để tách ảnh hưởng của vùng nhìn và trao đổi bản đồ.
+- **Tiến độ và thời gian**. Thử thêm tỷ lệ ô còn lại và tỷ lệ thời gian đã dùng vào critic. G5 hiện chỉ nhận $X_{\mathrm{agg}}$.
 
 ### Phạm vi áp dụng của InforMARL
 
@@ -212,7 +264,7 @@ Thử riêng mean pooling và so sánh explained variance, gradient trước cli
 
 ### 5.1. Trên Mini, B1 + G1 học nhanh hơn ở nửa đầu
 
-[Run B1](output/wandb/wandb_newitch123-lab_JaxInforMARL_odxiy1bq_config.json) và [run B1 + G1](output/wandb/wandb_newitch123-lab_JaxInforMARL_hzdfoakc_config.json) cùng train trên Mini với seed 1, H=50 và 976 PPO updates (3.997.696 bước). Mỗi mốc dưới đây lấy 50 updates gần nhất, tương ứng 4.096 episode. Số bước chỉ tính trên các episode hoàn thành.
+[Run B1](output/wandb/v241/wandb_newitch123-lab_JaxInforMARL_odxiy1bq_config.json) và [run B1 + G1](output/wandb/v253/wandb_newitch123-lab_JaxInforMARL_hzdfoakc_config.json) cùng train trên Mini với seed 1, H=50 và 976 PPO updates (3.997.696 bước). Mỗi mốc dưới đây lấy 50 updates gần nhất, tương ứng 4.096 episode. Số bước chỉ tính trên các episode hoàn thành.
 
 | Run | Hoàn thành ~2M | Hoàn thành ~4M | Bước ~4M | Va chạm/episode ~4M | Return ~4M |
 |---|---:|---:|---:|---:|---:|
@@ -223,7 +275,7 @@ Thử riêng mean pooling và so sánh explained variance, gradient trước cli
 
 ### 5.2. Khi đổi kích thước arena
 
-Theo nhãn [benchmark](output/G1/benchmarks/), B1 dùng v241 và B1 + G1 dùng v253. CSV ghi phiên bản artifact, còn config ghi run ID. Việc ghép hai nguồn dựa trên tên cấu hình và thứ tự checkpoint khi eval. Mỗi ô ghi số layout hoàn thành trên 20 layout chung ở hai chế độ deterministic / stochastic.
+Theo nhãn [benchmark](output/benchmark/v241/), B1 dùng v241 và B1 + G1 dùng v253. CSV ghi phiên bản artifact, còn config ghi run ID. Việc ghép hai nguồn dựa trên tên cấu hình và thứ tự checkpoint khi eval. Mỗi ô ghi số layout hoàn thành trên 20 layout chung ở hai chế độ deterministic / stochastic.
 
 | Arena | Giới hạn bước | B1 | B1 + G1 |
 |---|---:|---:|---:|
@@ -239,11 +291,103 @@ Dòng Mini 50 đếm các lượt phủ hết trong 50 bước đầu của benc
 - **Small.** Trên 12 layout cả hai cùng hoàn thành ở chế độ deterministic, thời gian mô phỏng trung bình giảm từ 7,22 xuống 5,59 giây. Ở chế độ stochastic, con số tương ứng là 7,57 và 5,52 giây trên 14 layout. Tính cả 20 layout, số lần đụng vật cản trung bình giảm từ 19,05 xuống 8,50 (D) và từ 13,25 xuống 2,25 (S).
 - **Large.** Coverage trung bình tăng từ 12,5% lên 56,5% (D) và từ 21,7% lên 72,5% (S). Dù vậy, ở chế độ D, số lần chạm biên tăng từ 820 lên 2.629 mỗi lượt. Chưa có lượt nào phủ hết để so sánh thời gian.
 
-### 5.3. Nên thử gì tiếp?
+Mỗi cấu hình mới có một seed train. G1 thay đổi đồng thời vị trí, vận tốc và cách biểu diễn goal. Chưa thể quy phần cải thiện cho riêng khoảng cách tới goal.
 
-Dùng B1 + G1 làm mốc cho G2. Chỉ chuẩn hóa thêm đặc trưng graph, giữ nguyên reward, PPO và giới hạn bước. Kiểm tra xem Large có bớt chạm biên và bắt đầu phủ hết hay không, đồng thời theo dõi số lượt còn sót một ô trên Mini.
+## 6. Train G2 hay G1 8M?
 
-Mỗi cấu hình mới có một seed train. G1 cũng thay đổi đồng thời vị trí, vận tốc và cách biểu diễn goal. Chưa thể quy phần cải thiện cho riêng khoảng cách tới goal. Nên lặp lại với nhiều seed train và 100 layout mới trước khi chọn cấu hình.
+### 6.1. Trên Mini, return tăng dù loss gần như giữ nguyên
+
+Cả ba run dùng B1 và G1. Chỉ v283 dùng thêm G2. [Run dài](output/wandb/v278/wandb_newitch123-lab_JaxInforMARL_mr7j35t6.csv) bị gián đoạn sau 1.821 trên 1.952 updates dự kiến, tương đương khoảng 7,46 triệu bước, kết thúc ở v278. Bảng train lấy 50 updates cuối có log của từng run.
+
+| Run | Total loss | Return | Hoàn thành | Bước khi xong | Va chạm/episode | Explained variance |
+|---|---:|---:|---:|---:|---:|---:|
+| [G1 · 4M](output/wandb/v253/wandb_newitch123-lab_JaxInforMARL_hzdfoakc.csv) | 492,90 | 207,45 | 92,48% | 31,15 | 4,37 | 0,655 |
+| [G1 · ~7,46M](output/compare-versions/v253-v278/training.csv) | 503,73 | 234,83 | 92,80% | 29,95 | 3,33 | 0,720 |
+| [G2 · 4M](output/wandb/v283/wandb_newitch123-lab_JaxInforMARL_wu5jfbgf.csv) | 495,73 | 230,36 | 92,24% | 29,96 | 2,78 | 0,707 |
+
+Ở cùng 4M bước, G2 hoàn thành sớm hơn G1 trung bình 1,19 bước trong các lượt thành công và giảm khoảng 36% số va chạm mỗi episode. Cả hai đều giúp tăng return theo cách tính ở mục 1. Chênh lệch tỷ lệ hoàn thành chỉ 0,24 điểm phần trăm, nghiêng về G1.
+
+Trong [MAPPO](algorithm/marl_ppo.py#L805), total loss là tổng loss của actor và critic. Ở G2, value loss trung bình là 495,731, gần bằng toàn bộ total loss 495,726. Để chọn policy, tôi ưu tiên tỷ lệ hoàn thành, thời gian và va chạm trên cùng layout. Hai run G1 còn khác nhau về lịch giảm learning rate vì mỗi run đặt tổng số updates khác nhau.
+
+### 6.2. v278 phủ được nhiều hơn trên Large nhưng va chạm nhiều hơn
+
+Số lượt hoàn thành trên 20 layout mỗi chế độ, theo thứ tự D / S. Giới hạn bước giữ như mục 3.2.
+
+| Arena | v253 · G1 | v278 · G1 | v283 · G2 |
+|---|---:|---:|---:|
+| Nano | 16 / 16 | 11 / 13 | 17 / 19 |
+| Mini | 18 / 19 | 18 / 19 | 20 / 19 |
+| Small | 18 / 19 | 19 / 20 | 20 / 19 |
+| Large | 0 / 0 | 2 / 3 | 1 / 2 |
+
+Trên Large, [v278 và v283](output/compare-versions/v278-v283/saved.csv) không cùng hoàn thành layout nào trong từng chế độ. Vì thế chưa thể so thời gian về đích theo cặp. v278 hoàn thành nhiều hơn một layout mỗi chế độ, nhưng trung bình đụng vật cản nhiều gấp 5,3 lần v283 ở chế độ D.
+
+| Large · D / S | v253 | v278 | v283 |
+|---|---:|---:|---:|
+| Coverage trung bình | 56,5% / 72,5% | 74,6% / 77,8% | 66,0% / 69,5% |
+| Chạm biên/lượt | 2.629 / 1.772 | 1.027 / 936 | 1.484 / 1.213 |
+| Đụng vật cản/lượt | 420 / 346 | 986 / 509 | 186 / 229 |
+| Layout có ít nhất 1.000 bước liên tiếp không phủ thêm ô | 19 / 12 | 10 / 6 | 18 / 12 |
+
+Cột v253 lấy từ [lần chạy cùng v278](output/compare-versions/v253-v278/original.csv). Trong [lần chạy cùng v283](output/compare-versions/v253-v283/original.csv), coverage stochastic của v253 là 72,3%. Cả hai lần đều không hoàn thành layout Large nào.
+
+### 6.3. Vì sao agent 0 vẫn đi tìm ô đồng đội đã phủ?
+
+[GIF](output/gifs/v283/coverage-b1-g1-g2-v253-v283_coverage-rl-large-debug-agents-stochastic.gif) tô màu theo `state.maps[0]`, bản đồ riêng của agent 0. Mỗi robot chọn goal gần nhất từ bản đồ của mình. [Environment](envs/coverage_mpe_env.py#L240) cập nhật `state.covered` ngay khi bất kỳ robot nào đi qua ô reachable. Reward dùng số ô còn lại trên bản đồ chung này. Một ô vẫn màu cyan trong GIF có thể đã được tính cho cả đội.
+
+Trong [trace v283 Large stochastic, layout 0](output/logs/v283/coverage-b1-g1-g2-v253-v283_log-large-debug-agents-stochastic.txt), agent 0 thấy đồng đội lần cuối ở bước 216. Đến bước 1.906, agent 2 đi vào ô có tâm (2,8 m, 0,4 m). Agent 0 vẫn chọn ô đó đến bước 2.000. Khi hết giờ, cả đội còn 4 ô. Mỗi robot nhận −5 × 4 / 56 ≈ −0,357 ở bước cuối vì không có va chạm với vật cản.
+
+| Trong 2.000 bước | Agent 0 | Agent 1 | Agent 2 |
+|---|---:|---:|---:|
+| Bước không thấy robot khác | 1.784 | 1.609 | 1.642 |
+| Bước cuối thấy đồng đội | 216 | 946 | 946 |
+| Bước nhắm tới ô đội đã đi qua, ước tính | 94 | 991 | 0 |
+| Chạm biên | 1.369 | 466 | 11 |
+
+Để ước tính hàng thứ ba, tôi lấy `position + goal_delta` ở đầu mỗi bước rồi đối chiếu ô chứa goal với các ô từng chứa vị trí của ba robot đến thời điểm đó. Cách này có thể bỏ sót ô robot đi xuyên qua giữa hai lần ghi vị trí.
+
+Agent 0 đã kẹt gần góc dưới bên phải từ trước khi agent 2 tới ô đó. Trong [trace v253 cùng layout](output/logs/v253/coverage-b1-g1-4m-v253-v278_log-large-debug-agents-stochastic.txt), cả ba robot luôn thấy ít nhất một đồng đội mà vẫn còn 41 ô khi hết giờ. Bản đồ chậm cập nhật giải thích được một số goal trùng lặp. Một layout chưa đủ để kết luận mất liên lạc gây ra phần lớn timeout.
+
+### 6.4. A1–A6 kiểm tra điều gì trên cùng checkpoint?
+
+Trên Large stochastic, [kết quả v283](output/compare-versions/v283-v283-a1-v283-a2-v283-a3/comparison.csv) cho thấy A1 hoàn thành 0/20 layout, baseline 2/20, A2 17/20 và A3 4/20. A2 giúp robot phủ hết bản đồ thường xuyên hơn, nhưng số lần đụng vật cản trung bình tăng từ 230 lên 535 mỗi lượt. Tôi muốn kiểm tra xem giữ lại một phần lịch sử GRU có giảm va chạm mà vẫn giữ được tỷ lệ hoàn thành cao hay không.
+
+Mỗi lần eval chỉ bật một cờ. Giữ nguyên trọng số, layout, khóa sampling, reward, sensing, graph và giới hạn bước vật lý.
+
+| Cờ | Thay đổi so với baseline |
+|---|---|
+| `--eval-a1` | Chia sẻ bản đồ toàn đội, giữ graph trong phạm vi 2 m. |
+| `--eval-a2` | Reset hidden state của GRU trước mỗi quyết định. |
+| `--eval-a3` | Giữ action trong 16 bước vật lý trên mọi arena. |
+| `--eval-a4 N` | Reset GRU sau mỗi N quyết định. Thử N bằng 4, 8, 16 và 32. Với N = 1, A4 tương đương A2. |
+| `--eval-a5 K` | Nhân hidden state trước đó với K trước mỗi quyết định. Thử K bằng 0,5 và 0,9. |
+| `--eval-a6` | Tính số bước giữ action theo kích thước ô, lấy Mini (0,05 m) làm mốc. |
+
+A4 giữ nguyên lịch sử giữa hai lần reset. A5 giảm dần ảnh hưởng của lịch sử ở mỗi lần cập nhật. So cả hai với A2 và baseline trên cùng layout, ưu tiên completion, số lần đụng vật cản và chuỗi bước dài nhất không phủ thêm ô.
+
+A6 dùng `max(1, round(cell_resolution / 0.05))`, tương ứng 1, 1, 2 và 16 bước trên Nano, Mini, Small và Large. Vì vậy A6 giống baseline trên Nano và Mini, giống A3 trên Large. **Small là arena duy nhất có mức repeat mới** trong bốn arena này. A3 và A6 vẫn cập nhật vị trí, va chạm và bản đồ mỗi bước vật lý. Trên Large, 2.000 bước tương ứng tối đa 125 quyết định. Trong trace, `decision_step` ghi bước actor tính xác suất action.
+
+Nếu đã có kết quả A1–A3, bắt đầu từ vòng lặp A4. Thêm `--trace` khi cần GIF và log layout 0.
+
+```bash
+for flag in --eval-a1 --eval-a2 --eval-a3; do
+    bash scripts/eval.sh benchmark 283 --exp-name g2 "$flag" --trace
+done
+
+for n in 4 8 16 32; do
+    bash scripts/eval.sh benchmark 283 --exp-name g2 --eval-a4 "$n"
+done
+
+for k in 0.5 0.9; do
+    bash scripts/eval.sh benchmark 283 --exp-name g2 --eval-a5 "$k"
+done
+
+bash scripts/eval.sh benchmark 283 --exp-name g2 --eval-a6
+
+python3 scripts/compare_versions.py 283 283-a1 283-a2 283-a3 \
+    283-a4-4 283-a4-8 283-a4-16 283-a4-32 \
+    283-a5-0.5 283-a5-0.9 283-a6
+```
 
 ## Phụ lục A. Kết quả eval ban đầu trên layout 0
 
@@ -258,49 +402,65 @@ Mỗi ô ghi bước phủ hết lần đầu hoặc số ô còn lại khi time
 | v214 | Còn 19 (0) | Xong 37 (1) | Còn 7 (94) | Còn 47 (0) |
 | v225 | Còn 17 (0) | Xong 35 (0) | Xong 73 (19) | Còn 49 (0) |
 
-- [v214 Nano](output/logs/v214_log-nano.txt) còn 19 ô từ bước 4. Từ bước 5–25, distance giữ nguyên ở độ chính xác log. [GIF](output/gifs/v214_coverage-rl-nano.gif) cho thấy robot dồn về biên phải.
-- [v214 Small](output/logs/v214_log-small.txt) ngừng phủ thêm ô sau bước 49. Robot 0 chạm 46 lần từ bước 55–100. Robot 2 chạm 48 lần. [GIF](output/gifs/v214_coverage-rl-small.gif) cho thấy hai robot sát obstacle.
-- [v214 Large](output/logs/v214_log-large.txt) chỉ phủ 3 ô. 1.944 bước cuối không có ô mới, chuỗi distance làm tròn lặp với chu kỳ 16 trong 235 bước cuối. Điều này gợi ý chuyển động lặp.
-- [v225 Mini](output/gifs/v225_coverage-rl-mini.gif) và [v225 Small](output/gifs/v225_coverage-rl-small.gif) cùng còn 6 ô ở bước 20 và 40 tương ứng. Thời điểm hoàn thành là 35 và 73, tỷ lệ 2,09 gần tỷ lệ cell resolution 2. Kết quả trên 20 layout ở mục 3 cho thấy v225 D chỉ hoàn thành 8/20 lượt Small.
+- [v214 Nano](output/logs/v214/v214_log-nano.txt) còn 19 ô từ bước 4. Từ bước 5–25, distance giữ nguyên ở độ chính xác log. [GIF](output/gifs/v214/v214_coverage-rl-nano.gif) cho thấy robot dồn về biên phải.
+- [v214 Small](output/logs/v214/v214_log-small.txt) ngừng phủ thêm ô sau bước 49. Robot 0 chạm 46 lần từ bước 55–100. Robot 2 chạm 48 lần. [GIF](output/gifs/v214/v214_coverage-rl-small.gif) cho thấy hai robot sát obstacle.
+- [v214 Large](output/logs/v214/v214_log-large.txt) chỉ phủ 3 ô. 1.944 bước cuối không có ô mới, chuỗi distance làm tròn lặp với chu kỳ 16 trong 235 bước cuối. Điều này gợi ý chuyển động lặp.
+- [v225 Mini](output/gifs/v225/v225_coverage-rl-mini.gif) và [v225 Small](output/gifs/v225/v225_coverage-rl-small.gif) cùng còn 6 ô ở bước 20 và 40 tương ứng. Thời điểm hoàn thành là 35 và 73, tỷ lệ 2,09 gần tỷ lệ cell resolution 2. Kết quả trên 20 layout ở mục 3 cho thấy v225 D chỉ hoàn thành 8/20 lượt Small.
 
 ## Phụ lục B. Tái lập số liệu
 
-Từ thư mục gốc, đọc lại dữ liệu hiện có bằng Python chuẩn, không cần GPU hoặc W&B.
+### Sắp xếp dữ liệu cũ một lần
 
-```bash
-bash scripts/eval.sh history
-bash scripts/eval.sh compare
-bash scripts/eval.sh compare v241-v253 odxiy1bq hzdfoakc
+Kiểm tra [migrate_output.sh](scripts/migrate_output.sh) rồi chạy `bash scripts/migrate_output.sh` từ thư mục gốc. Các link dữ liệu trong tài liệu dùng đường dẫn sau khi chuyển. Script giữ tên file gốc và xếp theo artifact trong `output/benchmark/`, `output/wandb/`, `output/logs/` và `output/gifs/`. Các file chưa đủ bộ và trace dở nằm trong `output/archive/`.
+
+Ví dụ với v283 và cặp v253, v283
+
+```text
+output/
+├── benchmark/v283/                 4 CSV, mỗi arena một file
+├── wandb/v283/                     history và config
+├── logs/v283/                      8 trace
+├── gifs/v283/                      8 GIF
+└── compare-versions/v253-v283/      saved.csv, original.csv, training.csv
 ```
 
-- [Training summary](output/coverage_training_summary.csv) dùng các cửa sổ 50 updates từ [W&B exports](output/wandb/).
-- [Evaluation summary](output/coverage_evaluation_summary.csv) dùng [12 CSV](output/benchmarks/) và [24 trace](output/logs/). Các cột từ `layout0_boundary` trở đi chỉ đo layout 0 tới lần hoàn thành đầu tiên hoặc timeout. Displacement trong log làm tròn tới 5 chữ số thập phân.
-- [GIF](output/gifs/) chỉ minh họa layout 0. Để chạy lại benchmark bằng checkpoint cục bộ, dùng `bash scripts/eval.sh --trace --all`. Lệnh này ghi lại CSV, GIF và log. Muốn chỉ phân tích lại thì dùng các lệnh phía trên.
+Trong mỗi cặp, `saved.csv` là bảng cũ theo version, `original.csv` là bảng theo tên experiment nếu có. So sánh lại sẽ ghi `comparison.csv` riêng. Với v283 Large, CSV hiện có cho coverage D / S là 65,9% / 68,8%, khác bảng cũ 66,0% / 69,5% ở mục 6. Số lượt hoàn thành vẫn là 1 / 2.
 
-Lệnh cuối tạo [bảng train](output/G1/training-v241-v253.csv) và [bảng eval](output/G1/comparison-v241-v253.csv). Để chạy thí nghiệm mới, dùng cùng tag trên hai máy. Thay version và run ID trong lệnh eval bằng kết quả mới, theo thứ tự B1 rồi B1 + G1.
+v253 có ba lần eval. So với v241 hoặc v283, script đọc bản trong `v253/with-v241/` hoặc `v253/with-v283/`. Các cặp khác dùng bản trong `v253/` từ lần eval cùng v278.
 
-```bash
-bash scripts/train.sh b1 exp01       # Máy 1
-bash scripts/train.sh b1-g1 exp01    # Máy 2
+### Train và eval một run
 
-# Chọn một cách eval
-bash scripts/eval.sh pair 241 253 odxiy1bq hzdfoakc  # W&B
-bash scripts/eval.sh local exp01                      # Hai checkpoint cùng máy
-```
-
-### Hai thử nghiệm dùng chung mốc v253
-
-Kích hoạt môi trường trên từng máy trước khi chạy. Hai lệnh eval dùng v253 (B1 + G1, 4M) làm mốc. Thay `VERSION_8M` và `VERSION_G2` bằng số phiên bản artifact tương ứng.
+Kích hoạt môi trường trước khi chạy. Chọn `--exp-name` trong `b1`, `g1`, `g2`, `g3`, `g4`, `g5`, `g3-g5` theo [bảng định nghĩa](#định-nghĩa-các-cấu-hình). Dùng cùng cấu hình khi train và eval. `--max-steps` chọn ngân sách train 2M, 4M hoặc 8M, tương ứng 488, 976 hoặc 1.952 updates. Mini vẫn giới hạn 50 bước mỗi episode.
 
 ```bash
-bash scripts/train_b1_g1_8m.sh       # Máy nhanh
-bash scripts/train_b1_g1_g2_4m.sh    # Máy chậm
-
-bash scripts/eval.sh --steps pair 253 VERSION_8M
-bash scripts/eval.sh --g2 pair 253 VERSION_G2
+bash scripts/train.sh --exp-name g3-g5 --max-steps 4M
 ```
 
-Để so sánh cả lịch sử train, thêm `hzdfoakc` và ID run mới vào cuối mỗi lệnh eval. Thêm `--trace` trước `pair` để lưu GIF và log layout 0.
+Tên run và thư mục checkpoint là `coverage-b1-g1-g2-g3-g5-4m`. Sau khi có artifact, thay VERSION và RUN_ID bằng số version và ID run. Chỉ benchmark version mới. Bỏ `--trace` nếu chỉ cần CSV.
+
+```bash
+bash scripts/eval.sh benchmark VERSION --exp-name g3-g5 --layouts 20 --trace
+python3 scripts/export_wandb_runs.py --version VERSION newitch123-lab/JaxInforMARL/RUN_ID
+python3 scripts/compare_versions.py 283 VERSION
+python3 scripts/eval_metrics.py --training 283 VERSION
+```
+
+### So sánh offline
+
+Chạy `python3 scripts/compare_versions.py` để tổng hợp mọi version có đủ bốn arena vào [comparison.csv](output/compare-versions/all/comparison.csv). Script liệt kê các version thiếu benchmark rồi bỏ qua. Có thể truyền một hoặc nhiều version, chẳng hạn `python3 scripts/compare_versions.py 253 278 283`.
+
+Với ba version trở lên, script dùng bản v253 mặc định. Cột `all_completed` đếm layout mà tất cả cùng hoàn thành. Các cột `paired_` tính thời gian trên tập chung này, còn `seconds_to_full` của từng version tính trên các lượt thành công riêng. Các lệnh sau đọc dữ liệu đã lưu, không cần GPU hay W&B.
+
+```bash
+python3 scripts/compare_versions.py 253 278
+python3 scripts/compare_versions.py 253 283
+python3 scripts/compare_versions.py 278 283
+python3 scripts/eval_metrics.py --history
+python3 scripts/eval_metrics.py --history --b1
+python3 scripts/eval_metrics.py
+```
+
+[Training summary](output/compare-versions/history/coverage_training_summary.csv) dùng các cửa sổ 50 updates từ [W&B exports](output/wandb/). [Evaluation summary](output/compare-versions/history/coverage_evaluation_summary.csv) dùng 12 CSV và 24 trace. Các cột từ `layout0_boundary` trở đi chỉ đo layout 0 tới lần hoàn thành đầu tiên hoặc timeout. Displacement trong log làm tròn tới 5 chữ số thập phân.
 
 ## Phụ lục C. Câu hỏi gốc
 
