@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # bash scripts/train.sh --exp-name g3 --g6 4 --max-steps 4M
 set -euo pipefail
+export PYTHONUNBUFFERED=1
 cd "$(dirname "$0")/.."
 
 # Select a cumulative experiment and a total training budget.
 extra=()
 interval=
+g7=
+seed=
 wandb_mode=online
 while (( $# )); do
     case $1 in
+        --seed) seed=${2:?Supply a training seed} ;;
+        --g7) g7=${2:?Supply a goal limit in cells} ;;
         --exp-name) exp=$2 ;;
         --max-steps) budget=${2,,} ;;
         --wandb-mode) wandb_mode=$2 ;;
@@ -38,6 +43,16 @@ if [[ -n $interval ]]; then
     flags+=(--g6 "$interval")
     variant+="-g6-$interval"
 fi
+if [[ -n $g7 ]]; then
+    [[ $g7 =~ ^[1-9][0-9]*$ && " ${flags[*]} " == *" --g1 "* ]] || { echo "G7 requires a positive limit and G1" >&2; exit 2; }
+    flags+=(--g7 "$g7")
+    variant+="-g7-$g7"
+fi
+if [[ -n $seed ]]; then
+    [[ $seed =~ ^[0-9]+$ ]] || { echo "Expected a nonnegative seed" >&2; exit 2; }
+    flags+=(--seed "$seed")
+    variant+="-seed$seed"
+fi
 case ${budget:-} in
     2m) updates=488 ;;
     4m) updates=976 ;;
@@ -48,6 +63,7 @@ esac
 # Keep the historical Mini settings and refuse to overwrite a checkpoint.
 run="coverage-$variant-$budget"
 [[ ! -e saved_actor/$run ]] || { echo "Run already exists: $run" >&2; exit 1; }
+echo "[$(date +%T)] Train $run"
 exec python3 algorithm/coverage_ppo.py --static-obs --train-only --wandb-mode "$wandb_mode" "${flags[@]}" --run-name "$run" \
     --coverage-arena 0.25 0.25 --coverage-cell-resolution 0.05 \
     --coverage-robot-radius 0.005 --coverage-max-steps 50 --coverage-updates "$updates"

@@ -11,7 +11,7 @@ from pprint import pprint
 from eval_metrics import arenas, compare, output, save
 
 
-VERSION = r"[0-9]+(?:-g6-[1-9][0-9]*)?(?:-a[1236]|(?:-a1)?-a7-[1-9][0-9]*|-a4-[1-9][0-9]*|-a5-0\.[0-9]+)?"
+VERSION = r"[0-9]+(?:-g6-[1-9][0-9]*)?(?:-g7-[1-9][0-9]*)?(?:-a[1236]|(?:-a1)?-a7-[1-9][0-9]*|-a4-[1-9][0-9]*|-a5-0\.[0-9]+)?"
 
 
 def available_versions():

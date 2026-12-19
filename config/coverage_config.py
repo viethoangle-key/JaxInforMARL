@@ -30,6 +30,8 @@ def coverage_parser(description, *, rl=False):
         memory.add_argument("--g4", action="store_true", help="skip only the actor GRU")
         memory.add_argument("--g6", "--actor-reset-interval", dest="actor_reset_interval",
                             type=positive_int, metavar="N", default=0, help="reset actor GRU every N decisions")
+        parser.add_argument("--g7", type=positive_int, default=0, metavar="K",
+                            help="cap the actor's G1 goal vectors at K cells during training and evaluation")
         parser.add_argument("--g5", action="store_true", help="pool local agent embeddings for the critic")
     parser.add_argument("--coverage-robot-radius", type=float, default=0.01)
     parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
@@ -43,7 +45,8 @@ def coverage_parser(description, *, rl=False):
 
 def coverage_network_config(args):
     return NetworkConfig(gat_entity_type=args.g3, critic_x_agg=args.g5,
-                         use_actor_rnn=not args.g4, actor_reset_interval=args.actor_reset_interval)
+                         use_actor_rnn=not args.g4, actor_reset_interval=args.actor_reset_interval,
+                         actor_goal_limit=args.g7 or getattr(args, "eval_a7", None) or 0)
 
 
 def coverage_env_kwargs(args):

@@ -119,6 +119,7 @@ class NetworkConfig(NamedTuple):
     critic_x_agg: bool = False
     use_actor_rnn: bool = True
     actor_reset_interval: int = 0
+    actor_goal_limit: int = 0
 
 
 class WandbConfig(NamedTuple):

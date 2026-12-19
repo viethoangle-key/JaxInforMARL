@@ -87,6 +87,8 @@ def main():
     variants.add_argument("--eval-a6", action="store_true", help="scale action repeat relative to Mini cells")
     parser.add_argument("--eval-a7", type=positive_int, metavar="K", help="cap G1 goal vectors at K cells")
     args = parser.parse_args()
+    if args.g7 and (not args.g1 or args.eval_a7):
+        parser.error("--g7 requires --g1 and cannot be combined with --eval-a7")
     if args.eval_a7 and (not args.g1 or any((args.eval_a2, args.eval_a3, args.eval_a4, args.eval_a5, args.eval_a6))):
         parser.error("--eval-a7 requires --g1 and can only be combined with --eval-a1")
     if args.eval_a4 is not None and args.eval_a4 < 1:
@@ -116,7 +118,7 @@ def main():
         checkpoint = Path("artifacts") / name
     if checkpoint is None:
         ablation = any(value for name, value in vars(args).items() if name.startswith("eval_a"))
-        if args.stochastic or args.debug_agents or args.benchmark_csv or ablation:
+        if args.stochastic or args.debug_agents or args.benchmark_csv or args.g7 or ablation:
             parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
         actions = FrontierSearch(env).actions
     else:
@@ -152,7 +154,7 @@ def main():
             params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
 
         # Apply the same intervention to the benchmark and rendered rollouts.
-        options = dict(reset_interval=1 if args.eval_a2 else args.eval_a4, goal_limit=args.eval_a7,
+        options = dict(reset_interval=1 if args.eval_a2 else args.eval_a4,
                        carry_decay=args.eval_a5 or 1.0, action_repeat=repeat)
 
         # Compare both policies on identical layout and motion keys.

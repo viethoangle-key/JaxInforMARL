@@ -1,6 +1,6 @@
-# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G6
+# Coverage RL từ thay đổi reward ở B đến các thử nghiệm B1–G7
 
-Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026, G2 và thời gian train ngày 19/12/2026.
+Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026, G2 và thời gian train ngày 19/12/2026. Cập nhật G4, G6, A7 và kế hoạch G7 ngày 20/12/2026.
 
 ## Mục lục
 
@@ -9,10 +9,13 @@ Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026
 - [1. Tôi đã đổi gì trước khi train đến B?](#1-tôi-đã-đổi-gì-trước-khi-train-đến-b)
 - [2. B học được gì trên Mini?](#2-b-học-được-gì-trên-mini)
 - [3. Vì sao policy khó chuyển sang kích thước khác?](#3-vì-sao-policy-khó-chuyển-sang-kích-thước-khác)
-- [4. Từ B1 đến G6, mỗi thử nghiệm trả lời câu hỏi nào?](#4-từ-b1-đến-g6-mỗi-thử-nghiệm-trả-lời-câu-hỏi-nào)
+- [4. Từ B1 đến G7, mỗi thử nghiệm trả lời câu hỏi nào?](#4-từ-b1-đến-g7-mỗi-thử-nghiệm-trả-lời-câu-hỏi-nào)
 - [5. G1 giúp được gì sau khi train lại?](#5-g1-giúp-được-gì-sau-khi-train-lại)
 - [6. Train G2 hay G1 8M?](#6-train-g2-hay-g1-8m)
 - [7. G3, G5 và hướng train tiếp theo](#7-g3-g5-và-hướng-train-tiếp-theo)
+- [8. G4, G6 và A7 trên Large](#8-g4-g6-và-a7-trên-large)
+- [9. CPU hay GPU cho eval và train?](#9-cpu-hay-gpu-cho-eval-và-train)
+- [10. Train G7 trên hai notebook](#10-train-g7-trên-hai-notebook)
 - [Phụ lục A. Kết quả eval ban đầu trên layout 0](#phụ-lục-a-kết-quả-eval-ban-đầu-trên-layout-0)
 - [Phụ lục B. Tái lập số liệu](#phụ-lục-b-tái-lập-số-liệu)
 - [Phụ lục C. Câu hỏi gốc](#phụ-lục-c-câu-hỏi-gốc)
@@ -29,8 +32,9 @@ Phân tích ban đầu ngày 17/12/2026. Cập nhật B1 và G1 ngày 18/12/2026
 | G4 | `--g4` | Dùng actor MLP sau GAT trong cả train và eval. Critic vẫn dùng GRU. |
 | G5 | `--g5` | Critic nhận $X_{\mathrm{agg}}$, trung bình các embedding GAT của robot trong cùng environment. |
 | G6 | `--g6 N` | Reset GRU của actor mỗi N quyết định trong từng episode, cả train và eval. Giữ nguyên critic và GAE. |
+| G7 | `--g7 K` | Giới hạn độ dài từng vector goal G1 ở K ô tại đầu vào actor khi train và eval. |
 
-Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](scripts/eval.sh), `--exp-name b1`, `g1`, `g2` lần lượt bật B1, B1 + G1, B1 + G1 + G2. Từ G3, mỗi tên chỉ thêm các mã được ghi vào nền B1 + G1 + G2. Ví dụ `g3-g5` bật G3 và G5, actor vẫn dùng GRU. Thêm `--g4` để tắt GRU của actor hoặc `--g6 4` để reset sau mỗi 4 quyết định.
+Có thể kết hợp các cờ Python theo điều kiện ở mục 4. Trong [train.sh](scripts/train.sh) và [eval.sh](scripts/eval.sh), `--exp-name b1`, `g1`, `g2` lần lượt bật B1, B1 + G1, B1 + G1 + G2. Từ G3, mỗi tên chỉ thêm các mã được ghi vào nền B1 + G1 + G2. Ví dụ `g3-g5` bật G3 và G5, actor vẫn dùng GRU. Thêm `--g4` để tắt GRU của actor hoặc `--g6 4` để reset sau mỗi 4 quyết định.
 
 [A1–A7](#64-a1a7-kiểm-tra-điều-gì-trên-cùng-checkpoint) là các phép thử lúc eval trên checkpoint đã train.
 
@@ -51,10 +55,12 @@ Các cờ Python độc lập. Trong [train.sh](scripts/train.sh) và [eval.sh](
 | v283 | B1 + G1 + G2 | Mini | 50 | 4M | `wu5jfbgf` |
 | v294 | B1 + G1 + G2 + G3 | Mini | 50 | 4M | `djvxhwb0` |
 | v305 | B1 + G1 + G2 + G3 + G5 | Mini | 50 | 4M | `uw8fp4qi` |
+| v306 | B1 + G1 + G2 + G3 + G4 | Mini | 50 | 4M | `ubar5f7c` (offline) |
+| v307 | B1 + G1 + G2 + G3 + G6-4 | Mini | 50 | 4M | `3xfje58w` (offline) |
 
 H là giới hạn bước mỗi episode. Run v278 bị gián đoạn ở khoảng 7,46M bước theo log. v177 là `coverage-v1.4-defaultStaticObs-smallMaxSteps100`. Các thư mục `v208-b1`, `v214-b1` và `v225-b1` chứa kết quả eval lại weight B với B1 bật, không có run train riêng.
 
-**Vòng tiếp theo so G3 + G4 với G3 + G6 trên Mini 4M.** Trên Large, v294 với A4-4 hoàn thành 37/40 lượt. [Mục 7](#7-g3-g5-và-hướng-train-tiếp-theo) giải thích vì sao cần kiểm tra thêm khoảng cách goal bằng A7.
+**Ưu tiên G4 làm baseline.** Trên Large, v306 hoàn thành 38/40 lượt. v307 tăng từ 26 lên 39 khi bật A7-1. [Mục 8](#8-g4-g6-và-a7-trên-large) so thêm số va chạm và thời gian trên cùng layout.
 
 **Trên Large stochastic, reset GRU mỗi bước giúp v283 hoàn thành 17/20 layout, so với 2/20 ở baseline.** Số lần đụng vật cản cũng tăng. Mục 6.4 trình bày cách kiểm tra ảnh hưởng của bộ nhớ GRU và tần suất ra quyết định.
 
@@ -196,7 +202,7 @@ Một hit được đếm theo robot và bước. Một robot đẩy liên tục
 4. **GRU và GAT.** Ở layout 0 deterministic, mean hidden-state norm từ Mini sang Large tăng 3,26 → 6,55 (v208), 2,34 → 6,97 (v214), 2,19 → 7,11 (v225). Mean graph-embedding norm tương ứng 0,73 → 0,79, 0,65 → 0,55, 0,47 → 0,38. Chưa có bằng chứng GAT đồng loạt tăng biên độ. Norm GRU lớn hơn có thể liên quan tới input hoặc rollout dài hơn. Cần so sánh cùng số bước đầu và phân phối activation trước khi kết luận GRU bão hòa.
 5. **Sai khác khi chạy lại.** Ba cặp Large có boundary hits ở CSV và trace lần lượt là 5.051/5.053 (v208 D), 642/648 (v214 D), 737/733 (v225 S). Chưa xác định nguyên nhân. CSV và trace chạy riêng. Nếu cần so sánh chính xác từng bước, hãy ghi action và metric trong cùng rollout. Các thống kê 20 layout ở đây lấy từ CSV.
 
-## 4. Từ B1 đến G6, mỗi thử nghiệm trả lời câu hỏi nào?
+## 4. Từ B1 đến G7, mỗi thử nghiệm trả lời câu hỏi nào?
 
 ### B1. Robot có thoát kẹt nếu sửa vận tốc ở biên?
 
@@ -261,6 +267,10 @@ $$
 `--g6 N` và `--actor-reset-interval N` tương đương. Với N = 4, actor bắt đầu từ hidden state ban đầu ở quyết định 1, 5, 9… của từng episode. [MAPPO](algorithm/marl_ppo.py) lưu cùng reset mask cho rollout và lúc PPO tính lại log-probability. Mốc reset không phụ thuộc ranh giới batch, không kết thúc episode và không cắt GAE. Critic vẫn giữ lịch sử đến cuối episode.
 
 G4 và G6 loại trừ nhau. Với `--exp-name g3 --g6 4 --max-steps 4M`, tên run là `coverage-b1-g1-g2-g3-g6-4-4m`. Khi eval checkpoint G6, truyền lại đúng N. A2 hoặc A4 có thể ghi đè chu kỳ này để thử độ nhạy. A4 trên v294 chỉ đổi cách chạy actor đã train, nên kết quả đó chưa cho biết G6 sẽ học tốt đến đâu.
+
+### G7. Actor có học tốt hơn nếu giới hạn khoảng cách goal từ đầu?
+
+`--g7 K` cần `--g1`. Với mỗi vector goal dài hơn K ô, actor giữ hướng và rút độ dài về K. Goal gần hơn giữ nguyên. G7 và A7 dùng cùng phép tính trong [actor](model/actor_critic_rnn.py). G7 áp dụng cả khi thu rollout, tính lại xác suất trong PPO và eval. A7 dùng riêng để thử trên weight cũ. Chỉ chọn một trong hai. Trace vẫn ghi goal thật.
 
 ### Các hướng chưa triển khai
 
@@ -404,7 +414,7 @@ python3 scripts/compare_versions.py 283 283-a1 283-a2 283-a3 \
 
 ## 7. G3, G5 và hướng train tiếp theo
 
-**Ưu tiên so G4 và G6 trên nền G3.** [Benchmark Large](output/compare-versions/v294-v294-a1-v294-a2-v294-a4-4-v305-v305-a1-v305-a2-v305-a4-4/comparison.csv) dùng cùng 20 layout cho deterministic và stochastic. Mỗi ô dưới đây ghi số lượt hoàn thành theo thứ tự D / S, mỗi chế độ tối đa 20.
+**G3 là nền cho hai run v306 và v307.** [Benchmark Large](output/compare-versions/v294-v294-a1-v294-a2-v294-a4-4-v305-v305-a1-v305-a2-v305-a4-4/comparison.csv) dùng cùng 20 layout cho deterministic và stochastic. Mỗi ô dưới đây ghi số lượt hoàn thành theo thứ tự D / S, mỗi chế độ tối đa 20.
 
 | Checkpoint | Default | A1 | A2 | A4-4 |
 |---|---:|---:|---:|---:|
@@ -419,7 +429,7 @@ A1 tăng tổng completion trên Large từ 19/80 lên 21/80. Hai chế độ d�
 
 Ở cùng layout, v294 A4-4 chưa gặp goal xa hơn 2,57 ô trước khi hoàn thành. v305 A1 gặp goal xa tới 6,09 ô. Robot bị kẹt cũng có thể khiến goal ở xa lâu hơn. A7 kiểm tra giả thuyết về khoảng cách trên checkpoint hiện có bằng cách đưa `delta / max(1, norm(delta) / K)` vào actor. Trace và GIF vẫn hiển thị goal thật. Map, sensing, reward và cách tính coverage giữ nguyên.
 
-So A7 với Default, rồi so A1 + A7 với A1. Nếu chỉ A1 + A7 cải thiện, cần kiểm tra thêm vai trò của các goal xa sau khi đồng bộ bản đồ. Chưa có kết quả A7. Tạm hoãn phạt biên và thay đổi định nghĩa coverage để tách riêng ảnh hưởng của từng thay đổi.
+Trên Large, A7-1 nâng v294 từ 3/3 lên 18/15 và v305 từ 4/9 lên 8/19 (D/S). Với v294, A7-2 chỉ đạt 4/3. Hiệu quả phụ thuộc cả K lẫn checkpoint. Tạm giữ reward và cách tính coverage để thử G7.
 
 ```bash
 # Eval trên hai checkpoint cũ, giữ CSV riêng theo K.
@@ -444,6 +454,84 @@ bash scripts/eval.sh compare 294 294-a2 294-a4-4 V4 V6-g6-4
 ```
 
 **Lưu ý về trace.** Trên Large deterministic layout 0 của v305 A2, CSV ghi timeout ở 41/50 ô nhưng trace hoàn thành ở bước 1.556. Bảng dùng CSV. Chưa xác định nguyên nhân sai khác giữa hai lần chạy.
+
+## 8. G4, G6 và A7 trên Large
+
+[60 CSV](output/benchmark) có đủ 2.400 lượt, gồm 15 cấu hình × 4 arena × 20 layout × 2 chế độ. [Bảng so sánh chính](output/compare-versions/v306-v306-a7-2-v307-g6-4-v307-g6-4-a7-1-v307-g6-4-a1-a7-1/comparison.csv) tách từng arena. Trên Large, D và S đều tính trên 20 layout. Giây mô phỏng chỉ tính lượt hoàn thành. Số lần chạm vật cản và biên là trung bình trên cả 40 lượt, gồm cả timeout. Cột cuối cộng cả bốn arena.
+
+| Actor | Eval | D/S | Giây | Vật cản | Biên | Tổng /160 |
+|---|---|---:|---:|---:|---:|---:|
+| v306 G4 | Gốc | 19/19 | 101,4 | 105,6 | 80,5 | 158 |
+| | A7-1 | 17/19 | 97,8 | 32,2 | 56,8 | 156 |
+| | A7-2 | 19/19 | 98,3 | 46,5 | 24,9 | 158 |
+| | A1 | 18/19 | 96,5 | 99,7 | 91,3 | 157 |
+| | A1 + A7-1 | 19/20 | 96,3 | 8,8 | 42,7 | 159 |
+| | A1 + A7-2 | 19/19 | 96,4 | 48,9 | 23,1 | 158 |
+| v307 G6-4 | Gốc | 14/12 | 101,0 | 180,8 | 268,4 | 143 |
+| | A7-1 | 20/19 | 101,2 | 47,1 | 5,3 | 159 |
+| | A7-2 | 16/15 | 106,2 | 213,2 | 142,8 | 150 |
+| | A1 | 15/12 | 98,3 | 203,1 | 229,7 | 144 |
+| | A1 + A7-1 | 20/20 | 99,9 | 46,9 | 0,6 | 160 |
+| | A1 + A7-2 | 19/15 | 103,2 | 192,6 | 98,2 | 153 |
+| | Bỏ reset định kỳ | 14/16 | 113,0 | 379,6 | 367,4 | 145 |
+| | A2 | 15/13 | 103,3 | 251,3 | 389,5 | 141 |
+| | A4-8 | 15/13 | 108,1 | 108,7 | 309,5 | 142 |
+
+**G4 + A7-2 giảm va chạm.** Cả hai lần eval đều trượt layout 18 ở D và S. Số lần chạm vật cản giảm 56%, chạm biên giảm 69%. Trung vị chạm vật cản vẫn bằng 0, còn giá trị lớn nhất giảm từ 2.190 xuống 1.090. Lợi ích tập trung ở những lượt kẹt lâu. Chỉ 17/38 lượt hoàn thành nhanh hơn.
+
+**G6 + A7-1 cứu thêm 13 lượt**, giữ đủ 26 lượt đã thành công và chỉ còn trượt S ở layout 14. Trên 26 lượt chung, thời gian giảm từ 101,0 xuống 97,6 giây. A1 chia sẻ map toàn cục giúp hoàn thành nốt lượt cuối. Với A1 riêng, G6 chỉ tăng từ 26 lên 27. Chưa có cơ sở quy phần lớn timeout cho communication hay đổi reward phạt biên.
+
+Hai cấu hình dùng map cục bộ tốt nhất cùng hoàn thành 37 lượt. Trên nhóm này, G4 + A7-2 mất 98,8 giây và chạm vật cản 19,4 lần, G6 + A7-1 mất 100,3 giây và chạm 27,5 lần. Mỗi actor mới có một seed train. Hai chế độ dùng lại cùng layout và ta đã dùng chính các layout này để chọn K. Chênh lệch một lượt chưa đủ để xếp hạng.
+
+## 9. CPU hay GPU cho eval và train?
+
+**Dùng CPU cho eval tuần tự trên máy này và giữ GPU cho train trong lúc chờ đo đối chứng.** [evaluate_coverage](envs/coverage_mpe_env.py) chạy từng layout, mỗi bước gọi actor rồi gọi hàm step đã JIT. Python đọc `new_cells` để đếm bước kẹt và `done` để dừng. Với ba robot, thời gian gọi kernel và đợi dữ liệu từ GPU về CPU có thể lớn hơn thời gian tính. JIT từng hàm vẫn để vòng lặp này ở Python.
+
+Ước theo chênh lệch mtime giữa CSV Small và Large, v307 G6-4 mất 175,9 giây, G6-4 + A4-8 mất 29,3 giây. Cả hai chạy 54.257 bước vật lý. Hai script hiện đặt CPU, CSV không ghi backend, và hai cấu hình reset khác nhau. Khoảng thời gian này gồm cả khởi động Python và biên dịch. Chưa thể quy tỷ lệ chênh lệch cho phần cứng.
+
+[MAPPO](algorithm/marl_ppo.py) dùng `vmap` cho 32 môi trường, gom 128 bước bằng `lax.scan`, rồi chạy 4 epoch PPO có backprop. Mỗi update có 4.096 bước môi trường, tương ứng 12.288 quyết định robot. GPU có nhiều việc song song hơn. Callback ghi log và lưu checkpoint vẫn tốn thời gian.
+
+Hai run T4 có 976 update mỗi run. Bảng dùng 100 update cuối từ W&B offline. Completion tính theo số episode kết thúc, bước tính trên episode thành công, return và loss lấy trung bình theo update. Runtime tính tới log cuối.
+
+| Run | Completion | Bước | Return | Total loss | Runtime |
+|---|---:|---:|---:|---:|---:|
+| G4 | 97,67% | 29,39 | 261,3 | 362,7 | 22m29s |
+| G6-4 | 94,74% | 30,63 | 231,3 | 452,2 | 38m57s |
+
+Để đo train trên máy local, chạy cùng seed và cùng config trong hai process mới. So thời gian giữa các update sau khi compile và cả thời gian toàn lệnh. Dùng tên run mới nếu chạy lại.
+
+```bash
+for backend in cpu cuda,cpu; do
+    JAX_PLATFORMS=$backend python3 -c 'import jax; print(jax.default_backend(), jax.devices())'
+    time JAX_PLATFORMS=$backend PYTHONUNBUFFERED=1 python3 algorithm/coverage_ppo.py \
+        --static-obs --train-only --wandb-mode offline --run-name "timing-${backend%%,*}" \
+        --b1 --g1 --g2 --g3 --g4 --seed 2 --coverage-updates 50 \
+        --coverage-arena 0.25 0.25 --coverage-cell-resolution 0.05 \
+        --coverage-robot-radius 0.005 --coverage-max-steps 50
+done
+```
+
+## 10. Train G7 trên hai notebook
+
+Chạy [overnight.sh](scripts/overnight.sh) sau khi activate virtualenv. Mỗi notebook dùng một GPU, W&B offline, Mini 4M mỗi run. Giữ lại cả `wandb/` và `saved_actor/`. Thời gian ước theo T4 ở mục 9, chưa đo chi phí G7.
+
+| Notebook | Lệnh | Run | Ước tính |
+|---|---|---:|---:|
+| G4 | `bash scripts/overnight.sh g4` | G4 + G7-2 (1, 2, 3), G4 gốc (2, 3), G6-4 + G7-2 (2), G4 + G7-1 (2) | 2h54 |
+| G6 | `bash scripts/overnight.sh g6` | G6-4 + G7-1 (1, 2), G6-4 gốc (2), G6-4 + G7-2 (1), G4 + G7-1 (1) | 2h58 |
+
+Số trong ngoặc là seed. Hai notebook chạy các cấu hình ưu tiên trước và chia nhau các run đối chứng để cân thời gian. Dùng lại v306 và v307 cho baseline seed 1. Cả hai kiến trúc đều có đủ baseline, G7-1 và G7-2 cho seed 1 và 2. Seed 3 kiểm tra thêm G4 + G7-2 với baseline cùng seed.
+
+So từng seed theo ba cách. Chạy baseline gốc, bật A7 trên chính baseline, rồi eval weight train G7 cùng K. So completion trước, tiếp theo là va chạm kể cả timeout và thời gian trên các lượt cùng hoàn thành. Chỉ giữ G7 nếu train lại có lợi so với bật A7 lúc eval. Sau khi chọn cấu hình, kiểm tra trên layout mới.
+
+```bash
+# Ví dụ với G4 seed 2 và K = 2. Đổi tên run thành số artifact nếu đã upload.
+export JAX_PLATFORMS=cpu
+base=coverage-b1-g1-g2-g3-g4-seed2-4m
+bash scripts/eval.sh benchmark "$base" --exp-name g3 --g4
+bash scripts/eval.sh benchmark "$base" --exp-name g3 --g4 --eval-a7 2
+bash scripts/eval.sh benchmark coverage-b1-g1-g2-g3-g4-g7-2-seed2-4m --exp-name g3 --g4 --g7 2
+```
 
 ## Phụ lục A. Kết quả eval ban đầu trên layout 0
 

@@ -6,6 +6,7 @@
 # bash scripts/eval.sh fs --static-obs
 # python3 scripts/compare_versions.py 253 283
 set -euo pipefail
+export PYTHONUNBUFFERED=1
 cd "$(dirname "$0")/.."
 
 # Run one stage. FS and the original RL vs FS evaluation also accept --dynamic-obs.
@@ -43,8 +44,10 @@ layouts=20
 flags=()
 extra=()
 interval=
+g7=
 while (( $# )); do
     case $1 in
+        --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
         --eval-a7)
             goal_limit=${2:?Supply a goal limit in cells}
             [[ $goal_limit =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer" >&2; exit 2; }
@@ -89,6 +92,12 @@ if [[ -n $interval ]]; then
     flags+=(--g6 "$interval")
     label+="-g6-$interval"
 fi
+if [[ -n $g7 ]]; then
+    [[ $g7 =~ ^[1-9][0-9]*$ && -z $goal_limit && " ${flags[*]} " == *" --g1 "* ]] ||
+        { echo "G7 requires a positive limit, G1 and no A7" >&2; exit 2; }
+    flags+=(--g7 "$g7")
+    label+="-g7-$g7"
+fi
 [[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
 # Keep each evaluation separate from the original checkpoint cache.
 if [[ -n $ablation ]]; then
@@ -125,6 +134,7 @@ arena() {
             exit 1
         fi
     else
+        echo "[$(date +%T)] Benchmark $label $name"
         "${args[@]}" --layouts "$layouts" --benchmark-csv "$csv.tmp"
         mv "$csv.tmp" "$csv"
     fi

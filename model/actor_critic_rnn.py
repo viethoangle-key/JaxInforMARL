@@ -343,6 +343,14 @@ class GraphAttentionActorRNN(nn.Module):
     def __call__(self, hidden, x):
         obs, graph, dones = x
 
+        # G7 and A7 cap each relative goal at the actor input. Keep the true goals in the map.
+        limit = self.config.network_config.actor_goal_limit
+        if limit:
+            goals = obs[..., 4:].reshape(*obs.shape[:-1], -1, 2)
+            distance = jnp.linalg.norm(goals, axis=-1, keepdims=True)
+            goals = goals / jnp.maximum(1.0, distance / limit)
+            obs = jnp.concatenate([obs[..., :4], goals.reshape(obs[..., 4:].shape)], axis=-1)
+
         agent_indices = graph.agent_indices
 
         if self.config.network_config.use_graph_attention_in_actor:
