@@ -5,10 +5,12 @@ cd "$(dirname "$0")/.."
 
 # Select a cumulative experiment and a total training budget.
 extra=()
+wandb_mode=online
 while (( $# )); do
     case $1 in
         --exp-name) exp=$2 ;;
         --max-steps) budget=${2,,} ;;
+        --wandb-mode) wandb_mode=$2 ;;
         --g3|--g4|--g5) extra+=("$1"); shift; continue ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
@@ -38,6 +40,6 @@ esac
 # Keep the historical Mini settings and refuse to overwrite a checkpoint.
 run="coverage-$variant-$budget"
 [[ ! -e saved_actor/$run ]] || { echo "Run already exists: $run" >&2; exit 1; }
-exec python3 algorithm/coverage_ppo.py --static-obs --train-only "${flags[@]}" --run-name "$run" \
+exec python3 algorithm/coverage_ppo.py --static-obs --train-only --wandb-mode "$wandb_mode" "${flags[@]}" --run-name "$run" \
     --coverage-arena 0.25 0.25 --coverage-cell-resolution 0.05 \
     --coverage-robot-radius 0.005 --coverage-max-steps 50 --coverage-updates "$updates"

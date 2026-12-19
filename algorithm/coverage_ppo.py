@@ -75,6 +75,8 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
 def main():
     parser = coverage_parser(__doc__, rl=True)
     parser.add_argument("--run-name", help="name for W&B, the local checkpoint and evaluation CSV")
+    parser.add_argument("--wandb-mode", choices=("online", "offline"), default="online",
+                        help="use offline to store W&B metrics and artifacts locally without login")
     parser.add_argument("--train-only", action="store_true", help="skip evaluation after saving the checkpoint")
     parser.add_argument("--coverage-updates", type=int, help="override the number of PPO updates")
     args = parser.parse_args()
@@ -96,7 +98,7 @@ def main():
         EnvConfig("CoverageMPEEnvironment", ppo_env_kwargs),
         training,
         network_config=coverage_network_config(args),
-        wandb_config=WandbConfig(name=args.run_name or f"coverage-{uuid4().hex[:8]}", mode="online"),
+        wandb_config=WandbConfig(name=args.run_name or f"coverage-{uuid4().hex[:8]}", mode=args.wandb_mode),
     )
     static_env = CoverageMPEEnvironment(**env_kwargs)
     env = LogWrapper(MPEWorldStateWrapper(static_env))
