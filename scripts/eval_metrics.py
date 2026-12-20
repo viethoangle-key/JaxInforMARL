@@ -9,7 +9,8 @@ import argparse
 import csv
 import json
 from pathlib import Path
-from statistics import mean
+from math import ceil
+from statistics import mean, median
 
 output = Path(__file__).resolve().parents[1] / "output"
 history_dir = output / "compare-versions" / "history"
@@ -157,8 +158,14 @@ def read_runs(version, env, other, suffix=""):
         rows = list(csv.DictReader(handle))
     # Evaluation variants share the same W&B artifact.
     artifact = version.split("-")[0]
-    if any(r["environment"] != env or not r["artifact"].endswith(f":{artifact}") for r in rows):
-        raise ValueError(f"Unexpected artifact or arena for {version}/{env}")
+    for row in rows:
+        if version.startswith("coverage-"):
+            run = Path(row["artifact"]).parent.name
+            matches = run.startswith("coverage-") and (version == run or version.startswith(run + "-"))
+        else:
+            matches = row["artifact"].endswith(f":{artifact}")
+        if row["environment"] != env or not matches:
+            raise ValueError(f"Unexpected artifact or arena for {version}/{env}")
     runs = {(r["deterministic"], int(r["layout"])): r for r in rows}
     if not runs or len(runs) != len(rows):
         raise ValueError(f"Empty data or duplicate layout/mode: {version} {env}")
@@ -229,6 +236,16 @@ def compare(versions=None):
                     for field in ("coverage_fraction", "boundary_hits", "obstacle_hits", "max_steps_without_progress"):
                         row[label + "_" + field] = mean(float(data[k][field]) for k in keys)
                     if versions:
+                        # Count only completed, zero-obstacle-hit runs as clean wins.
+                        clean = sum(int(data[k]["obstacle_hits"]) == 0 for k in wins)
+                        row[label + "_collision_free_wins"] = clean
+                        row[label + "_collision_free_completion_rate"] = clean / len(keys)
+
+                        # Include timeouts in the median and nearest-rank P95.
+                        hits = sorted(int(data[k]["obstacle_hits"]) for k in keys)
+                        row[label + "_obstacle_hits_median"] = median(hits)
+                        row[label + "_obstacle_hits_p95"] = hits[ceil(0.95 * len(hits)) - 1]
+                        row[label + "_obstacle_hits_completed"] = mean(int(data[k]["obstacle_hits"]) for k in wins) if wins else None
                         if env == "mini":
                             row[label + "_wins_by_50"] = sum(float(data[k]["steps_to_completion"]) <= 50 for k in wins)
                         for field in ("seconds_to_full", "steps_to_completion"):

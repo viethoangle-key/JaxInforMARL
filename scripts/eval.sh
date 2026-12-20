@@ -2,7 +2,9 @@
 # bash scripts/eval.sh benchmark VERSION --exp-name g2 --layouts 20 --trace
 # Add one of --eval-a1 (share maps), --eval-a2 (reset GRU), --eval-a3 (repeat 16).
 # Or use --eval-a4 8 (reset interval), --eval-a5 0.9 (carry decay), --eval-a6 (scaled repeat).
-# --eval-a7 K caps G1 goal distances in cells, optionally with --eval-a1.
+# --eval-a7 K caps G1 goal distances in cells, optionally with --eval-a1 or --eval-a4 N.
+# --eval-a8 allows movement along or away from an obstacle at contact.
+# bash scripts/eval.sh trace 307 large 14 stochastic --exp-name g3 --g6 4 --eval-a7 1
 # bash scripts/eval.sh fs --static-obs
 # python3 scripts/compare_versions.py 253 283
 set -euo pipefail
@@ -10,8 +12,11 @@ export PYTHONUNBUFFERED=1
 cd "$(dirname "$0")/.."
 
 # Run one stage. FS and the original RL vs FS evaluation also accept --dynamic-obs.
-command=${1:?Expected benchmark, fs, rl, compare-fs, history, compare or export}
+command=${1:?Expected benchmark, trace, fs, rl, compare-fs, history, compare or export}
 shift
+trace=false
+trace_modes=(deterministic stochastic)
+trace_layout=0
 case "$command" in
     fs) exec python3 -m algorithm.coverage_fs "$@" ;;
     rl) exec python3 -m algorithm.coverage_ppo "$@" ;;
@@ -20,6 +25,15 @@ case "$command" in
     compare) exec python3 -B scripts/compare_versions.py "$@" ;;
     export) exec python3 scripts/export_wandb_runs.py "$@" ;;
     benchmark) checkpoint=${1:?Supply an artifact version or local run name}; shift ;;
+    trace)
+        [[ $# -ge 4 && $2 =~ ^(nano|mini|small|large)$ && $3 =~ ^[0-9]+$ && $4 =~ ^(deterministic|stochastic)$ ]] ||
+            { echo "Expected trace VERSION ARENA LAYOUT deterministic|stochastic" >&2; exit 2; }
+        checkpoint=$1
+        trace_arena=$2
+        trace_layout=$3
+        trace_modes=("$4")
+        trace=true
+        shift 4 ;;
     *) echo "Unknown command: $command" >&2; exit 2 ;;
 esac
 
@@ -38,16 +52,19 @@ fi
 # Keep training flags independent of the number of evaluation layouts.
 ablation=
 goal_limit=
+a8=false
 parameter=
-trace=false
 layouts=20
 flags=()
 extra=()
 interval=
 g7=
+g8=false
 while (( $# )); do
     case $1 in
         --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
+        --g8) g8=true ;;
+        --eval-a8) a8=true ;;
         --eval-a7)
             goal_limit=${2:?Supply a goal limit in cells}
             [[ $goal_limit =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer" >&2; exit 2; }
@@ -98,6 +115,10 @@ if [[ -n $g7 ]]; then
     flags+=(--g7 "$g7")
     label+="-g7-$g7"
 fi
+if "$g8"; then
+    flags+=(--g8)
+    label+="-g8"
+fi
 [[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
 # Keep each evaluation separate from the original checkpoint cache.
 if [[ -n $ablation ]]; then
@@ -109,18 +130,24 @@ if [[ -n $ablation ]]; then
     fi
 fi
 if [[ -n $goal_limit ]]; then
-    [[ -z $ablation || $ablation == --eval-a1 ]] || { echo "A7 only combines with A1" >&2; exit 2; }
+    [[ -z $ablation || $ablation == --eval-a1 || $ablation == --eval-a4 ]] ||
+        { echo "A7 only combines with A1 or A4" >&2; exit 2; }
     [[ " ${flags[*]} " == *" --g1 "* ]] || { echo "A7 requires G1" >&2; exit 2; }
     label+="-a7-$goal_limit"
     flags+=(--eval-a7 "$goal_limit")
 fi
-mkdir -p "output/benchmark/$label"
+if "$a8"; then
+    flags+=(--eval-a8)
+    label+="-a8"
+fi
+if [[ $command == benchmark ]]; then mkdir -p "output/benchmark/$label"; fi
 if "$trace"; then mkdir -p "output/logs/$label" "output/gifs/$label"; fi
 
 # Use identical arena settings for CSVs and optional GIFs.
 arena() {
     local name=$1 width=$2 height=$3 steps=$4 cell=$5 radius=$6
     shift 6
+    if [[ $command == trace && $name != "$trace_arena" ]]; then return 0; fi
     local args=(python3 algorithm/visualize_coverage.py --static-obs "${weights[@]}" --environment "$name"
         --coverage-arena "$width" "$height" --coverage-max-steps "$steps"
         --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" "$@")
@@ -128,7 +155,11 @@ arena() {
     # Reuse migrated CSVs even when the filename contains the original pair.
     local files=(output/benchmark/"$label"/*_"$name".csv)
     local csv="output/benchmark/$label/${label}_$name.csv"
-    if [[ -f ${files[0]} ]]; then
+    if [[ $command == trace ]]; then
+        # Trace a single case without rerunning or replacing benchmark data.
+        args+=(--layout "$trace_layout" --stop-on-coverage)
+        name+="-layout-$trace_layout"
+    elif [[ -f ${files[0]} ]]; then
         if [[ ${#files[@]} != 1 || $(wc -l < "${files[0]}") != $((2 * layouts + 1)) ]]; then
             echo "Check the layout count in ${files[0]}" >&2
             exit 1
@@ -142,7 +173,7 @@ arena() {
 
     # Publish a log only after the render succeeds.
     local mode suffix temp
-    for mode in deterministic stochastic; do
+    for mode in "${trace_modes[@]}"; do
         suffix=-debug-agents
         if [[ $mode == stochastic ]]; then
             args+=(--stochastic)
@@ -153,6 +184,7 @@ arena() {
         local gifs=(output/gifs/"$label"/*_coverage-rl-"$name$suffix".gif)
         local logs=(output/logs/"$label"/*_log-"$name$suffix".txt)
         if [[ -s ${gifs[0]} && -s ${logs[0]} ]]; then continue; fi
+        echo "[$(date +%T)] Trace $label $name $mode"
         temp=$(mktemp -d "output/.trace.XXXXXXXX")
         "${args[@]}" --debug-agents --output "$temp/frame.gif" > "$temp/log"
         [[ -s "$temp/frame.gif" ]] && grep -q "agent=0" "$temp/log" || exit 1

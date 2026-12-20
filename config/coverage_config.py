@@ -32,6 +32,7 @@ def coverage_parser(description, *, rl=False):
                             type=positive_int, metavar="N", default=0, help="reset actor GRU every N decisions")
         parser.add_argument("--g7", type=positive_int, default=0, metavar="K",
                             help="cap the actor's G1 goal vectors at K cells during training and evaluation")
+        parser.add_argument("--g8", action="store_true", help="allow departure and sliding at obstacle contact during training and evaluation")
         parser.add_argument("--g5", action="store_true", help="pool local agent embeddings for the critic")
     parser.add_argument("--coverage-robot-radius", type=float, default=0.01)
     parser.add_argument("--coverage-arena", type=float, nargs=2, default=(5.4, 6.0),
@@ -53,6 +54,7 @@ def coverage_env_kwargs(args):
     return dict(
         num_agents=3, max_steps=args.coverage_max_steps, agent_max_speed=args.coverage_speed,
         robot_radius=args.coverage_robot_radius, stop_at_boundary=args.b1,
+        allow_departure=getattr(args, "g8", False) or getattr(args, "eval_a8", False),
         normalize_observation=args.g1, normalize_graph=args.g2,
         agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-5.0,
         arena_width=args.coverage_arena[0], arena_height=args.coverage_arena[1],

@@ -2,6 +2,7 @@
 # python3 algorithm/coverage_ppo.py --static-obs --train-only --b1 --g1 --g2 --coverage-updates 976
 import os
 import sys
+from time import perf_counter
 from uuid import uuid4
 
 if not __package__:
@@ -82,7 +83,11 @@ def main():
     parser.add_argument("--train-only", action="store_true", help="skip evaluation after saving the checkpoint")
     parser.add_argument("--coverage-updates", type=int, help="override the number of PPO updates")
     parser.add_argument("--seed", type=int, default=TrainingConfig().seed)
+    parser.add_argument("--timing", action="store_true", help="time training and evaluation including JIT")
     args = parser.parse_args()
+    if args.timing:
+        start = perf_counter()
+        print(f"JAX {jax.__version__} device={jax.devices()[0]}")
     if args.g7 and not args.g1:
         parser.error("--g7 requires --g1")
     if args.run_name and (os.path.basename(args.run_name) != args.run_name or args.run_name in (".", "..")):
@@ -119,10 +124,17 @@ def main():
         name=config.wandb_config.name,
     )
     rng = jax.random.PRNGKey(config.training_config.seed)
+    # Include compilation and wait for training callbacks before stopping the timer.
+    if args.timing:
+        train_start = perf_counter()
     with jax.disable_jit(False):
         train_jit = jax.jit(make_train(config, env=env))
         out = train_jit(rng)
         block_until_ready(out)
+    if args.timing:
+        jax.effects_barrier()
+        train_time = perf_counter() - train_start
+        print(f"Train + JIT: {train_time:.2f}s")
 
     runner_state = out["runner_state"]
     actor_params = runner_state.update_step_runner_state.network_train_states.actor_train_state.params
@@ -149,10 +161,20 @@ def main():
         return
 
     evaluation = CoverageMPEEnvironment(moving=True, **env_kwargs) if args.dynamic_obs else static_env
+    # Measure policy evaluation separately from checkpoint and CSV writes.
+    if args.timing:
+        eval_start = perf_counter()
     rows = evaluate_coverage(evaluation, make_actor_policy(config, actor_params, evaluation))
+    if args.timing:
+        block_until_ready(rows)
+        eval_time = perf_counter() - eval_start
+        print(f"Eval + JIT: {eval_time:.2f}s ({len(rows)} rows)")
     for row in rows:
         row.update(training_seed=training.seed, ppo_updates=config.derived_values.num_updates)
     write_results(args.run_name or "rl", args, rows)
+    if args.timing:
+        total = perf_counter() - start
+        print(f"Other: {total - train_time - eval_time:.2f}s | Total: {total:.2f}s")
 
 
 if __name__ == "__main__":

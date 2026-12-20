@@ -8,11 +8,13 @@ cd "$(dirname "$0")/.."
 extra=()
 interval=
 g7=
+g8=false
 seed=
 wandb_mode=online
 while (( $# )); do
     case $1 in
         --seed) seed=${2:?Supply a training seed} ;;
+        --g8) g8=true; shift; continue ;;
         --g7) g7=${2:?Supply a goal limit in cells} ;;
         --exp-name) exp=$2 ;;
         --max-steps) budget=${2,,} ;;
@@ -47,6 +49,10 @@ if [[ -n $g7 ]]; then
     [[ $g7 =~ ^[1-9][0-9]*$ && " ${flags[*]} " == *" --g1 "* ]] || { echo "G7 requires a positive limit and G1" >&2; exit 2; }
     flags+=(--g7 "$g7")
     variant+="-g7-$g7"
+fi
+if "$g8"; then
+    flags+=(--g8)
+    variant+="-g8"
 fi
 if [[ -n $seed ]]; then
     [[ $seed =~ ^[0-9]+$ ]] || { echo "Expected a nonnegative seed" >&2; exit 2; }

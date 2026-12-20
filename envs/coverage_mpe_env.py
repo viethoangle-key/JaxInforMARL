@@ -54,7 +54,7 @@ def neighbors(cell, shape, diagonal=False):
                     yield i, j
 
 
-def segment_boxes(start, end, low, high, *, include_touches=True):
+def segment_boxes(start, end, low, high, *, include_touches=True, allow_departure=False):
     """Return entry fractions for every box intersected by each segment."""
     delta = (end - start)[:, None]
     parallel = delta == 0
@@ -67,6 +67,12 @@ def segment_boxes(start, end, low, high, *, include_touches=True):
     if include_touches:
         outside = (parallel & ((start[:, None] < low) | (start[:, None] > high))).any(-1)
         intersects = (exit >= entry) & (entry <= 1)
+        if allow_departure:
+            # A8: keep first hits, including arrivals along the extension of a face.
+            touching = ((start[:, None] >= low) & (start[:, None] <= high)).all(-1)
+            on_low = (start[:, None] == low) & (delta <= 0)
+            on_high = (start[:, None] == high) & (delta >= 0)
+            intersects &= ~(touching & (on_low | on_high).any(-1))
     else:
         outside = (parallel & ((start[:, None] < low) | (start[:, None] >= high))).any(-1)
         intersects = jnp.minimum(exit, 1) > entry
@@ -83,7 +89,8 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
                  stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
-                 global_map_sharing=False, **kwargs):
+                 global_map_sharing=False, allow_departure=False, **kwargs):
+        self.allow_departure = allow_departure
         self.debug = debug
         self.stop_at_boundary = stop_at_boundary
         self.normalize_observation = normalize_observation
@@ -425,7 +432,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         # Count every obstacle shape intersected by the proposal, and stop before the first hit.
         radius = self.ROBOT_RADIUS
         hits = segment_boxes(old, proposed, self.cell_low[obstacle_cells] - radius,
-                             self.cell_high[obstacle_cells] + radius)
+                             self.cell_high[obstacle_cells] + radius, allow_departure=self.allow_departure)
         shape_hits = (jnp.isfinite(hits)[..., None] &
                       (self.shape_groups[:, None] == jnp.arange(len(self.shape_sizes)))).any(1)
         obstacle_hits = shape_hits.sum(-1)

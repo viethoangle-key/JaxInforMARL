@@ -72,6 +72,7 @@ def main():
     parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
     parser.add_argument("--debug-agents", action="store_true", help="print RL inputs and outcomes per robot")
+    parser.add_argument("--stop-on-coverage", action="store_true", help="end the trace at first coverage like the benchmark")
     parser.add_argument("--stochastic", action="store_true", help="sample actions in the RL GIF")
     parser.add_argument("--benchmark-csv", type=Path, help="compare both RL modes without rendering")
     parser.add_argument("--layouts", type=int, default=20, help="number of benchmark layouts starting at --layout")
@@ -86,11 +87,12 @@ def main():
     variants.add_argument("--eval-a5", type=float, metavar="K", help="multiply GRU carry by K before each decision")
     variants.add_argument("--eval-a6", action="store_true", help="scale action repeat relative to Mini cells")
     parser.add_argument("--eval-a7", type=positive_int, metavar="K", help="cap G1 goal vectors at K cells")
+    parser.add_argument("--eval-a8", action="store_true", help="allow departure and sliding at obstacle faces")
     args = parser.parse_args()
     if args.g7 and (not args.g1 or args.eval_a7):
         parser.error("--g7 requires --g1 and cannot be combined with --eval-a7")
-    if args.eval_a7 and (not args.g1 or any((args.eval_a2, args.eval_a3, args.eval_a4, args.eval_a5, args.eval_a6))):
-        parser.error("--eval-a7 requires --g1 and can only be combined with --eval-a1")
+    if args.eval_a7 and (not args.g1 or any((args.eval_a2, args.eval_a3, args.eval_a5, args.eval_a6))):
+        parser.error("--eval-a7 requires --g1 and can only be combined with --eval-a1 or --eval-a4")
     if args.eval_a4 is not None and args.eval_a4 < 1:
         parser.error("--eval-a4 requires a positive interval")
     if args.eval_a5 is not None and not 0 < args.eval_a5 < 1:
@@ -118,7 +120,7 @@ def main():
         checkpoint = Path("artifacts") / name
     if checkpoint is None:
         ablation = any(value for name, value in vars(args).items() if name.startswith("eval_a"))
-        if args.stochastic or args.debug_agents or args.benchmark_csv or args.g7 or ablation:
+        if args.stochastic or args.debug_agents or args.benchmark_csv or args.g7 or args.g8 or ablation:
             parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
         actions = FrontierSearch(env).actions
     else:
@@ -238,7 +240,7 @@ def main():
                 decision_step = i - (i - 1) % repeat if repeat > 1 else None
                 print_agents(env, previous_obs, previous_graph, action, details, state, info, decision_step)
             collisions += int(info["collisions"].sum())
-            finished = bool(done["__all__"])
+            finished = bool(done["__all__"]) or (args.stop_on_coverage and int(state.completion_step) >= 0)
             if i % args.frame_stride == 0 or finished:
                 draw(float(reward[label]), collisions)
                 writer.grab_frame()
