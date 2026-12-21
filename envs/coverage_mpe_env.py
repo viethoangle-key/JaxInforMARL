@@ -91,10 +91,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                  stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
                  global_map_sharing=False, allow_departure=False, eval_a9=False,
                  eval_a10=False, eval_a11=False, g9=None, **kwargs):
-        if g9 not in (None, "d", "e", "f", "g", "h"):
-            raise ValueError("Expected G9 variant d, e, f, g or h")
+        if g9 not in (None, "d", "e", "f", "g", "h", "i"):
+            raise ValueError("Expected G9 variant d, e, f, g, h or i")
         self.g9 = g9
-        self.graph_feature_dim = 2 + {"g": 4 * 5, "h": 2}.get(g9, 0)
+        self.graph_feature_dim = 2 + {"g": 4 * 5, "h": 2, "i": 3}.get(g9, 0)
         if g9 and (eval_a9 or eval_a11):
             raise ValueError("G9 cannot be combined with A9 or A11")
         self.eval_a9, self.eval_a10, self.eval_a11 = eval_a9, eval_a10, eval_a11
@@ -145,12 +145,16 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         self.cell_low, self.cell_high = jnp.asarray(low), jnp.asarray(high)     # cell_low, cell_high = (x_bottom, y_left); (x_top, y_right) in meters of all cells
         self.centers = ((self.cell_low + self.cell_high) / 2).reshape(*shape, 2)    # centers = (x_center, y_center) in meters of all cells
         self.cell_indices = jnp.asarray(indices)
-        separation = np.abs(indices[:, None] - indices)     # Shape (Num_cells, num_cells, 2), Entry [i, j] is the absolute difference in grid indices between cells i and j
-        self.adjacent = jnp.asarray(separation.sum(-1) == 1)    # Shape (Num_cells, num_cells). Entry [i, j] is True when those differences sum to 1, meaning the cells share an edge
-        centers = np.asarray(self.centers).reshape(-1, 2)
-
-        # Shape (Num_cells, num_cells). Entry [i, j] is True when the Euclidean distance between those cell centers is within sensing_radius.
-        self.scan_neighbors = jnp.asarray(np.linalg.norm(centers[:, None] - centers, axis=-1) <= sensing_radius) 
+        # Store four neighbor indices per cell. At the boundary a missing neighbor is self.
+        around = indices[:, None] + np.array([[-1, 0], [0, -1], [0, 1], [1, 0]])
+        around = np.clip(around, 0, np.array(shape) - 1)
+        adjacent = around[..., 0] * ny + around[..., 1]
+        self.adjacent = jnp.asarray(adjacent)
+        # Cache small scan masks, but avoid a cells-by-cells matrix on fine grids.
+        self.scan_neighbors = None
+        if self.num_cells <= 400:
+            centers = np.asarray(self.centers).reshape(-1, 2)
+            self.scan_neighbors = jnp.asarray(np.linalg.norm(centers[:, None] - centers, axis=-1) <= sensing_radius)
 
         # Precompute possible placements for each shape size. Each reset samples placements afresh.
         obstacle_count = round(len(indices) * obstacle_density)
@@ -167,33 +171,39 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             # Build patterns of rectangles x*y = size, or L-shapes with only two edges and 1 shared corner (x+y-1=size)
             patterns = []
             for x in range(1, size + 1):        # rectangle
-                if size % x == 0:
+                if size % x == 0 and x <= shape[0] and size // x <= ny:
                     patterns.append(np.array(list(np.ndindex(x, size // x))))
             for x in range(2, size):            # L-shape
                 y = size - x + 1
+                if x > shape[0] or y > ny:
+                    continue
                 corner = np.array([(i, 0) for i in range(x)] + [(0, j) for j in range(1, y)])
                 patterns.extend(corner * flip - (corner * flip).min(0)
                                 for flip in [(1, 1), (-1, 1), (1, -1), (-1, -1)])
-            placements = [pattern + origin for pattern in patterns for origin in indices
-                          if np.all(pattern.max(0) + origin < shape)]
-            if not placements:
+            # Store each pattern once and enumerate only its valid origins.
+            offsets, origins, ids = [], [], []
+            for pattern in patterns:
+                fits = np.array(shape) - pattern.max(0)
+                if np.any(fits <= 0):
+                    continue
+                origin = np.flatnonzero((indices < fits).all(axis=1))
+                origins.append(origin)
+                ids.append(np.full(len(origin), len(offsets)))
+                offsets.append(pattern[:, 0] * ny + pattern[:, 1])
+            if not offsets:
                 raise ValueError("An obstacle shape cannot fit in the arena")
-            placements = np.asarray(placements)
-            flat = placements[..., 0] * ny + placements[..., 1]
-            # Mark occupied cells and their four neighbors without computing all pairwise distances.
-            exclusion = np.zeros((len(flat), len(indices)), dtype=bool)
-            rows = np.arange(len(flat))[:, None]
-            for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-                x = np.clip(placements[..., 0] + dx, 0, shape[0] - 1)
-                y = np.clip(placements[..., 1] + dy, 0, ny - 1)
-                exclusion[rows, x * ny + y] = True
-            feasible = np.flatnonzero(~reserved[flat].any(1))
-            if not feasible.size:
+            offsets = np.asarray(offsets)
+            origins, ids = np.concatenate(origins), np.concatenate(ids)
+            for origin, pattern_id in zip(origins, ids):
+                cells = origin + offsets[pattern_id]
+                if not reserved[cells].any():
+                    reserved[cells] = True
+                    reserved[adjacent[cells]] = True
+                    fallback_cells.extend(cells)
+                    break
+            else:
                 raise ValueError("Cannot fit the requested separated obstacle shapes with room for robots")
-            choice = feasible[0]
-            reserved |= exclusion[choice]
-            fallback_cells.extend(flat[choice])
-            self.placements.append((jnp.asarray(flat), jnp.asarray(exclusion)))
+            self.placements.append((jnp.asarray(offsets), jnp.asarray(origins), jnp.asarray(ids)))
         self.fallback_cells = jnp.asarray(fallback_cells)
 
         # Initialise agents, and other entities as all obstacle cells
@@ -250,7 +260,21 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         visited = visited.at[self.agent_indices, self.flat_cells(previous_positions)].set(True)
         visited = visited.at[self.agent_indices, self.flat_cells(positions)].set(True)
         visited &= ~occupied
-        scanned = (visited.astype(jnp.int32) @ self.scan_neighbors.astype(jnp.int32)) > 0
+        if self.scan_neighbors is not None:
+            scanned = (visited.astype(jnp.int32) @ self.scan_neighbors.astype(jnp.int32)) > 0
+        else:
+            # Scan from each traversed cell, including both endpoints.
+            centers = self.centers.reshape(-1, 2)
+
+            def scan(carry):
+                pending, scanned = carry
+                index = pending.argmax(axis=1)
+                distance = jnp.linalg.norm(centers[None] - centers[index, None], axis=-1)
+                scanned |= pending.any(axis=1, keepdims=True) & (distance <= self.sensing_radius)
+                return pending.at[self.agent_indices, index].set(False), scanned
+
+            _, scanned = jax.lax.while_loop(lambda carry: carry[0].any(), scan,
+                                             (visited, jnp.zeros_like(visited)))
         maps = jnp.where(scanned & (state.maps != self.VISITED), self.SCANNED, state.maps)
         maps = jnp.where(scanned & occupied, self.OBSTACLE, maps)
         maps = jnp.where(visited, self.VISITED, maps)
@@ -283,9 +307,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         def expand(carry):
             seen, layer, first = carry
             active = ~(seen & candidates).any(axis=1, keepdims=True)
-            links = (layer & (state.maps == self.VISITED))[:, :, None] & self.adjacent
-            new = links.any(axis=1) & ~seen & active
-            parent = links.argmax(axis=1)
+            links = (layer & (state.maps == self.VISITED))[:, self.adjacent]
+            new = links.any(axis=-1) & ~seen & active
+            # Neighbors are ordered by flat index, matching the original BFS tie break.
+            parent = jnp.take_along_axis(self.adjacent[None], links.argmax(-1)[..., None], axis=-1)[..., 0]
             hop = jnp.take_along_axis(first, parent, axis=1)
             first = jnp.where(new & (parent != start[:, None]), hop, first)
             return seen | new, new, first
@@ -356,6 +381,14 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         features = None
         if self.g9 == "h":
             features = jnp.broadcast_to(size / (2 * self.cell_resolution), (*known.shape, 2))
+        elif self.g9 == "i":
+            # Keep the center and add the nearest surface vector and clearance to the collision box.
+            robots = state.entity_positions[:self.num_agents, None]
+            surface = jnp.clip(robots, self.cell_low, self.cell_high) - robots
+            gap = jnp.maximum(jnp.abs(surface) - self.ROBOT_RADIUS, 0)
+            clearance = jnp.linalg.norm(gap, axis=-1, keepdims=True)
+            features = jnp.concatenate([surface, clearance], axis=-1) / self.cell_resolution
+            features = jnp.where((types == 1)[..., None], features, 0)
         return centers, types, known, features
 
     def get_graph(self, state):
@@ -364,7 +397,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         entity_type = jnp.concatenate([self.agent_entity_type, self.landmark_entity_type])
         features = None
         cell_start = None
-        if self.g9 in ("e", "f", "g", "h"):
+        if self.g9 in ("e", "f", "g", "h", "i"):
             cell_start = self.num_agents
             # Replace physical obstacle landmarks with local map geometry.
             xy, types, known, features = self.cell_nodes(state)
@@ -456,11 +489,12 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
             reserved = jnp.zeros(self.cell_low.shape[0], bool).at[candidate_starts].set(True)
             chosen = []
             valid = jnp.bool_(True)
-            for (placements, exclusion), draw in zip(self.placements, jax.random.split(shape_key, len(self.placements))):
-                available = ~reserved[placements].any(-1)
+            for (offsets, origins, ids), draw in zip(self.placements, jax.random.split(shape_key, len(self.placements))):
+                available = ~reserved[origins[:, None] + offsets[ids]].any(-1)
                 index = jnp.argmax(jnp.where(available, jax.random.uniform(draw, available.shape), -1))
-                chosen.append(placements[index])
-                reserved |= exclusion[index]
+                cells = origins[index] + offsets[ids[index]]
+                chosen.append(cells)
+                reserved = reserved.at[cells].set(True).at[self.adjacent[cells]].set(True)
                 valid &= available.any()
             return (key, jnp.where(packed, starts, candidate_starts),
                     jnp.where(packed, obstacles, jnp.concatenate(chosen)), packed | valid)
@@ -483,7 +517,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         free = jnp.ones(self.cell_low.shape[0], bool).at[static].set(False)
         reachable = jnp.zeros_like(free).at[starts].set(True)
         def expand(reached):
-            return reached | (free & (self.adjacent & reached[None]).any(-1))
+            return reached | (free & reached[self.adjacent].any(-1))
 
         reachable = jax.lax.while_loop(lambda reached: (expand(reached) != reached).any(), expand, reachable)
         centers = self.centers.reshape(-1, 2)
@@ -507,6 +541,17 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         )
         state = self.update_maps(state, positions[:self.num_agents])
         return self.get_observation(state), self.get_graph(state), state
+
+    def _add_environment_force(self, all_forces, state):
+        if self.num_landmarks <= self.num_agents * 2:
+            return super()._add_environment_force(all_forces, state)
+
+        # Fine grids have many static obstacle cells. Only robot pairs exert forces.
+        def force_on_robot(i):
+            forces = jax.vmap(lambda j: self._get_collision_force(i, j, state)[0])(self.agent_indices)
+            return forces.at[i].set(0).sum(axis=0)
+
+        return all_forces.at[:self.num_agents].add(jax.vmap(force_on_robot)(self.agent_indices))
 
     def _get_collision_force(self, entity_a, entity_b, state):
         # Only robots use contact forces. Obstacles are handled by segment intersections.

@@ -9,6 +9,8 @@
 # Add one of --eval-a9 (surface), --eval-a10 (waypoint), --eval-a11 (cell nodes).
 # bash scripts/eval.sh trace 307 large 14 stochastic --exp-name g3 --g6 4 --eval-a7 1
 # bash scripts/eval.sh benchmark fs && bash scripts/eval.sh holdout fs
+# --large-radius 0.005 changes the physical radius only in Large.
+# --eval-a14 keeps Mini resolution and radius on both Mini and Large.
 # bash scripts/eval.sh fs --static-obs
 # python3 scripts/compare_versions.py 253 283
 set -euo pipefail
@@ -63,6 +65,8 @@ ablation=
 goal_limit=
 a8=false
 probe=
+fixed_grid=false
+large_radius=
 parameter=
 layouts=20
 start=0
@@ -80,9 +84,11 @@ while (( $# )); do
     case $1 in
         --layout) start=$2; shift ;;
         --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
-        --g9) g9=${2:?Supply d, e, f, g or h}; shift ;;
+        --g9) g9=${2:?Supply d, e, f, g, h or i}; shift ;;
         --g8) g8=true ;;
         --eval-a8) a8=true ;;
+        --eval-a14) fixed_grid=true ;;
+        --large-radius) large_radius=${2:?Supply a radius in meters}; shift ;;
         --eval-a9|--eval-a10|--eval-a11)
             [[ -z $probe ]] || { echo "Choose one of A9, A10, A11"; exit 2; }
             probe=$1 ;;
@@ -141,7 +147,7 @@ if "$g8"; then
     label+="-g8"
 fi
 if [[ -n $g9 ]]; then
-    [[ $g9 =~ ^[d-h]$ ]] || { echo "Expected --g9 d|e|f|g|h" >&2; exit 2; }
+    [[ $g9 =~ ^[d-i]$ ]] || { echo "Expected --g9 d|e|f|g|h|i" >&2; exit 2; }
     flags+=(--g9 "$g9")
     label+="-g9$g9"
 fi
@@ -170,11 +176,26 @@ if [[ -n $probe ]]; then
     flags+=("$probe")
     label+="-${probe#--eval-}"
 fi
+if "$fixed_grid"; then
+    label+="-a14"
+    if [[ $command == trace && $trace_arena != mini && $trace_arena != large ]]; then
+        echo "A14 supports Mini and Large" >&2; exit 2
+    fi
+fi
+if [[ -n $large_radius ]]; then
+    [[ $large_radius =~ ^0\.[0-9]*[1-9][0-9]*$ ]] || { echo "Expected a radius such as 0.005" >&2; exit 2; }
+    label+="-r$large_radius"
+fi
 if [[ $command == label ]]; then echo "$label"; exit 0; fi
-if [[ $command == benchmark ]]; then mkdir -p "output/benchmark/$label"; fi
+root=${COVERAGE_BENCHMARK_ROOT:-output/benchmark}
+if "$fixed_grid"; then
+    root+=/a14
+    if [[ $command == benchmark && $layouts != 20 ]]; then root+="/layouts-$layouts"; fi
+fi
+if [[ $command == benchmark ]]; then mkdir -p "$root/$label"; fi
 if [[ $command == holdout ]]; then
     [[ $start =~ ^[1-9][0-9]*$ && $start -ge 20 ]] || { echo "Holdout starts at 20 or later" >&2; exit 2; }
-    holdout="output/benchmark/large-$start-$((start + layouts - 1))"
+    holdout="$root/large-$start-$((start + layouts - 1))"
     mkdir -p "$holdout"
 elif [[ $start != 0 ]]; then
     echo "--layout is for holdout only" >&2; exit 2
@@ -185,6 +206,7 @@ if "$trace"; then mkdir -p "output/logs/$label" "output/gifs/$label"; fi
 arena() {
     local name=$1 width=$2 height=$3 steps=$4 cell=$5 radius=$6
     shift 6
+    if [[ $name == large && -n $large_radius ]]; then radius=$large_radius; fi
     if [[ $command == trace && $name != "$trace_arena" ]]; then return 0; fi
     if [[ $command == holdout && $name != large ]]; then return 0; fi
     local args=(python3 algorithm/visualize_coverage.py --static-obs "${weights[@]}" --environment "$name"
@@ -192,8 +214,8 @@ arena() {
         --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" "$@")
 
     # Reuse migrated CSVs even when the filename contains the original pair.
-    local files=(output/benchmark/"$label"/*_"$name".csv)
-    local csv="output/benchmark/$label/${label}_$name.csv"
+    local files=("$root/$label"/*_"$name".csv)
+    local csv="$root/$label/${label}_$name.csv"
     if [[ $command == holdout ]]; then
         args+=(--layout "$start")
         csv="$holdout/${label}_large.csv"
@@ -237,6 +259,13 @@ arena() {
         rmdir "$temp"
     done
 }
+
+# Scale the Large timeout roughly with the number of cells at fixed resolution.
+if "$fixed_grid"; then
+    arena mini  0.25 0.25 100   0.05 0.005 "${flags[@]}"
+    arena large 5.4  6.0  50000 0.05 0.005 "${flags[@]}"
+    exit 0
+fi
 
 arena nano  0.05 0.05 25   0.01 0.001 "${flags[@]}"
 arena mini  0.25 0.25 100  0.05 0.005 "${flags[@]}"

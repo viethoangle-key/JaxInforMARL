@@ -32,8 +32,8 @@ def coverage_parser(description, *, rl=False):
                             type=positive_int, metavar="N", default=0, help="reset actor GRU every N decisions")
         parser.add_argument("--g7", type=positive_int, default=0, metavar="K",
                             help="cap the actor's G1 goal vectors at K cells during training and evaluation")
-        parser.add_argument("--g9", choices=list("defgh"),
-                            help="cell nodes: d scanned, e known, f corners, g shared corners, h center and size")
+        parser.add_argument("--g9", choices=list("defghi"),
+                            help="cell nodes: d scanned, e known, f corners, g shared corners, h center and size, i obstacle clearance")
         parser.add_argument("--g8", action="store_true", help="allow departure and sliding at obstacle contact during training and evaluation")
         parser.add_argument("--g5", action="store_true", help="pool local agent embeddings for the critic")
     parser.add_argument("--coverage-robot-radius", type=float, default=0.01)
