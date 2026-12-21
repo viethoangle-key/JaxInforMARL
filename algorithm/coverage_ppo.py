@@ -112,6 +112,8 @@ def main():
     )
     static_env = CoverageMPEEnvironment(**env_kwargs)
     env = LogWrapper(MPEWorldStateWrapper(static_env))
+    # Match the GAT initialization to the extra vertex or cell-size attributes.
+    env.graph_feature_dim = static_env.graph_feature_dim
 
     dict_config = config_to_dict(config)
     dict_config["coverage_env"] = env_kwargs

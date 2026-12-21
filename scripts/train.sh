@@ -9,11 +9,13 @@ extra=()
 interval=
 g7=
 g8=false
+g9=
 seed=
 wandb_mode=online
 while (( $# )); do
     case $1 in
         --seed) seed=${2:?Supply a training seed} ;;
+        --g9) g9=${2:?Supply d, e, f, g or h} ;;
         --g8) g8=true; shift; continue ;;
         --g7) g7=${2:?Supply a goal limit in cells} ;;
         --exp-name) exp=$2 ;;
@@ -53,6 +55,11 @@ fi
 if "$g8"; then
     flags+=(--g8)
     variant+="-g8"
+fi
+if [[ -n $g9 ]]; then
+    [[ $g9 =~ ^[d-h]$ ]] || { echo "Expected --g9 d|e|f|g|h" >&2; exit 2; }
+    flags+=(--g9 "$g9")
+    variant+="-g9$g9"
 fi
 if [[ -n $seed ]]; then
     [[ $seed =~ ^[0-9]+$ ]] || { echo "Expected a nonnegative seed" >&2; exit 2; }

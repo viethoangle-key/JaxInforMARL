@@ -280,7 +280,7 @@ class GraphStackedMultiHeadAttention(nn.Module):
         if self.config.network_config.gat_entity_type:
             types = graph.non_equivariant_nodes[..., -1].astype(jnp.int32)
             embedding = nn.Embed(self.config.derived_values.num_entity_types,
-                                 self.config.network_config.entity_type_embedding_dim)(types)
+                                 self.config.network_config.entity_type_embedding_dim)(jnp.maximum(types, 0))
             embedding = jnp.broadcast_to(embedding[..., None, :], equivariant_nodes.shape[:-1] + embedding.shape[-1:])
             equivariant_nodes = jnp.concatenate([equivariant_nodes, embedding], axis=-1)
 
@@ -426,16 +426,14 @@ class CriticRNN(nn.Module):
                 graph.equivariant_nodes.shape[:-2] + (-1,)
             )
             nodes = jnp.concatenate([equivariant_nodes, graph.non_equivariant_nodes], axis=-1)
-            # Embed entity_type.
+            # Negative types mark unused local map slots. Exclude their coordinates and embedding.
             entity_type = nodes[..., -1].astype(jnp.int32)
-            entity_emb = nn.Embed(self.config.derived_values.num_entity_types
-                                  , self.config.network_config.entity_type_embedding_dim)(
-                entity_type
+            entity_emb = nn.Embed(self.config.derived_values.num_entity_types,
+                                  self.config.network_config.entity_type_embedding_dim)(
+                jnp.maximum(entity_type, 0)
             )
             nodes = jnp.concatenate([nodes[..., :-1], entity_emb], axis=-1)
-            world_state = jnp.sum(
-                nodes, axis=2
-            )  # Aggregate all node features for a given actor and time step
+            world_state = jnp.where(entity_type[..., None] >= 0, nodes, 0).sum(axis=2)
             world_state = PathNet()(world_state)
 
         embedding = nn.Dense(

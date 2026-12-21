@@ -88,6 +88,10 @@ def main():
     variants.add_argument("--eval-a6", action="store_true", help="scale action repeat relative to Mini cells")
     parser.add_argument("--eval-a7", type=positive_int, metavar="K", help="cap G1 goal vectors at K cells")
     parser.add_argument("--eval-a8", action="store_true", help="allow departure and sliding at obstacle faces")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--eval-a9", action="store_true", help="measure graph offsets to obstacle surfaces")
+    probe.add_argument("--eval-a10", action="store_true", help="follow the first waypoint to a local frontier")
+    probe.add_argument("--eval-a11", action="store_true", help="add scanned unvisited cells to the graph")
     args = parser.parse_args()
     if args.g7 and (not args.g1 or args.eval_a7):
         parser.error("--g7 requires --g1 and cannot be combined with --eval-a7")
@@ -106,6 +110,7 @@ def main():
         parser.error("--benchmark-csv runs both modes without per-step debug")
     env_kwargs = coverage_env_kwargs(args)
     env_kwargs["global_map_sharing"] = args.eval_a1
+    env_kwargs.update(eval_a9=args.eval_a9, eval_a10=args.eval_a10, eval_a11=args.eval_a11)
     # Match Mini's maximum displacement per decision at the same speed and dt.
     repeat = 16 if args.eval_a3 else 1
     if args.eval_a6:
@@ -120,9 +125,10 @@ def main():
         checkpoint = Path("artifacts") / name
     if checkpoint is None:
         ablation = any(value for name, value in vars(args).items() if name.startswith("eval_a"))
-        if args.stochastic or args.debug_agents or args.benchmark_csv or args.g7 or args.g8 or ablation:
+        if args.stochastic or args.debug_agents or args.g9 or args.g7 or args.g8 or ablation:
             parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
-        actions = FrontierSearch(env).actions
+        def make_fs():
+            return FrontierSearch(env).actions
     else:
         # Restore locally when possible, and download only a missing checkpoint.
         if not checkpoint.exists():
@@ -159,24 +165,28 @@ def main():
         options = dict(reset_interval=1 if args.eval_a2 else args.eval_a4,
                        carry_decay=args.eval_a5 or 1.0, action_repeat=repeat)
 
-        # Compare both policies on identical layout and motion keys.
-        if args.benchmark_csv:
-            layouts = range(args.layout, args.layout + args.layouts)
-            rows = []
-            for stochastic in (False, True):
-                policy = make_actor_policy(config, params, env, stochastic=stochastic, **options)
-                for row in evaluate_coverage(env, policy, layouts=layouts):
-                    row.update(artifact=args.wandb_artifact or str(checkpoint),
-                               environment=args.environment or f"{env.arena[0]}x{env.arena[1]}",
-                               deterministic=not stochastic, obstacle_hits=row.pop("collisions"))
-                    rows.append(row)
-            args.benchmark_csv.parent.mkdir(parents=True, exist_ok=True)
-            with args.benchmark_csv.open("w", newline="") as handle:
-                writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
-                writer.writeheader()
-                writer.writerows(rows)
-            return
+    # FS has one deterministic rollout per layout and fresh waypoints at reset.
+    if args.benchmark_csv:
+        layouts = range(args.layout, args.layout + args.layouts)
+        rows = []
+        fs = checkpoint is None
+        for stochastic in ((False,) if fs else (False, True)):
+            policy = make_fs if fs else make_actor_policy(config, params, env, stochastic=stochastic, **options)
+            for row in evaluate_coverage(env, policy, velocity_control=fs, layouts=layouts):
+                row.update(artifact="fs" if fs else args.wandb_artifact or str(checkpoint),
+                           environment=args.environment or f"{env.arena[0]}x{env.arena[1]}",
+                           deterministic=not stochastic, obstacle_hits=row.pop("collisions"))
+                rows.append(row)
+        args.benchmark_csv.parent.mkdir(parents=True, exist_ok=True)
+        with args.benchmark_csv.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        return
 
+    if checkpoint is None:
+        actions = make_fs()
+    else:
         policy = make_actor_policy(config, params, env, stochastic=args.stochastic, debug=args.debug_agents, **options)
         actions = policy(args.layout)
 
@@ -218,7 +228,10 @@ def main():
         edges = graph[label]
         senders, receivers = np.asarray(edges.senders), np.asarray(edges.receivers)
         visible = senders[(receivers == 0) & (senders > 0)]
-        links.set_segments(positions[np.column_stack((np.zeros(len(visible), dtype=int), visible))])
+        # Map nodes have no corresponding physical entity in state.
+        offsets = np.asarray(edges.equivariant_nodes)[visible, 0, 0, :2]
+        endpoints = positions[0] + offsets * (env.cell_resolution if env.normalize_graph else 1)
+        links.set_segments(np.stack([np.broadcast_to(positions[0], endpoints.shape), endpoints], axis=1))
         goal.set_offsets(physical_observation(env, obs[label])[2])
         fig.suptitle(f"{float(state.elapsed_seconds):.1f} s  | Step={state.step} | Reward {reward:.3f}  |  Contacts {collisions}")
 

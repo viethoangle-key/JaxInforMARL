@@ -145,21 +145,27 @@ def compare_fs(directory):
         print(f"| {label} | {len(times)}/{len(rows)} | {seconds} | {collisions} | {coverage:.1f}% |")
 
 
-def read_runs(version, env, other, suffix=""):
-    # v253 was evaluated three times. Keep each original pairing reproducible.
-    folder = output / "benchmark" / (version + suffix)
-    paired = folder / f"with-{other}"
-    if paired.is_dir():
-        folder = paired
-    paths = list(folder.glob(f"*_{env}.csv"))
-    if len(paths) != 1:
-        raise ValueError(f"Expected one {env} CSV in {folder}")
-    with paths[0].open() as handle:
+def read_runs(version, env, other, suffix="", holdout=None):
+    if holdout:
+        path = holdout / f"{version}_{env}.csv"
+    else:
+        # v253 was evaluated three times. Keep each original pairing reproducible.
+        folder = output / "benchmark" / (version + suffix)
+        paired = folder / f"with-{other}"
+        if paired.is_dir():
+            folder = paired
+        paths = list(folder.glob(f"*_{env}.csv"))
+        if len(paths) != 1:
+            raise ValueError(f"Expected one {env} CSV in {folder}")
+        path = paths[0]
+    with path.open() as handle:
         rows = list(csv.DictReader(handle))
     # Evaluation variants share the same W&B artifact.
     artifact = version.split("-")[0]
     for row in rows:
-        if version.startswith("coverage-"):
+        if version == "fs":
+            matches = row["artifact"] == "fs"
+        elif version.startswith("coverage-"):
             run = Path(row["artifact"]).parent.name
             matches = run.startswith("coverage-") and (version == run or version.startswith(run + "-"))
         else:
@@ -170,8 +176,9 @@ def read_runs(version, env, other, suffix=""):
     if not runs or len(runs) != len(rows):
         raise ValueError(f"Empty data or duplicate layout/mode: {version} {env}")
     layouts = {i for _, i in runs}
-    if runs.keys() != {(mode, i) for i in layouts for mode in ("True", "False")}:
-        raise ValueError(f"Expected both action modes per layout: {version} {env}")
+    modes = ("True",) if version == "fs" else ("True", "False")
+    if runs.keys() != {(mode, i) for i in layouts for mode in modes}:
+        raise ValueError(f"Unexpected action modes per layout: {version} {env}")
     return runs
 
 
@@ -202,16 +209,16 @@ def trace(suffix_dir, version, env, mode):
     return after_hit, outward, stationary
 
 
-def compare(versions=None):
+def compare(versions=None, holdout=None):
     # The historical B1 test reused the same weights with different boundary physics.
     labels = versions or ("base", "b1")
     fields = ("scenario", "environment", "reachable")
-    for env in arenas:
+    for env in (("large",) if holdout else arenas):
         for version in ([None] if versions else ("v208", "v214", "v225")):
             if versions:
                 # Only a two-version comparison uses the historical paired copies of v253.
                 others = versions[::-1] if len(versions) == 2 else [""] * len(versions)
-                datasets = [read_runs(v, env, other) for v, other in zip(versions, others)]
+                datasets = [read_runs(v, env, other, holdout=holdout) for v, other in zip(versions, others)]
             else:
                 datasets = [read_runs(version, env, "", suffix) for suffix in ("", "-b1")]
             reference = datasets[0]

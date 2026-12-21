@@ -2,6 +2,7 @@
 
 python3 scripts/compare_versions.py
 python3 scripts/compare_versions.py 253 v278 283
+python3 scripts/compare_versions.py --holdout large-20-69 v294-a7-1 v400-g7-1
 python3 scripts/compare_versions.py --collisions large 294-a4-4-a7-1 307-g6-4-a7-1
 python3 scripts/compare_versions.py 283 283-a2 283-a4-8 283-a5-0.9 283-a6
 """
@@ -12,8 +13,9 @@ from pprint import pprint
 from eval_metrics import arenas, compare, output, save
 
 
-VERSION = (r"[0-9]+(?:-g6-[1-9][0-9]*)?(?:-g7-[1-9][0-9]*)?(?:-g8)?"
-           r"(?:-a[1236]|(?:-a1|-a4-[1-9][0-9]*)?-a7-[1-9][0-9]*|-a4-[1-9][0-9]*|-a5-0\.[0-9]+)?(?:-a8)?")
+VERSION = (r"[0-9]+(?:-g6-[1-9][0-9]*)?(?:-g7-[1-9][0-9]*)?(?:-g8)?(?:-g9[d-h])?"
+           r"(?:-a[1236]|(?:-a1|-a4-[1-9][0-9]*)?-a7-[1-9][0-9]*|-a4-[1-9][0-9]*|-a5-0\.[0-9]+)?(?:-a8)?"
+           r"(?:-a(?:9|10|11))?")
 
 
 def available_versions():
@@ -40,6 +42,7 @@ def available_versions():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--holdout", help="Large holdout folder under output/benchmark")
     parser.add_argument("--collisions", choices=arenas, help="print obstacle hit statistics for one arena")
     parser.add_argument("versions", nargs="*")
     args = parser.parse_args()
@@ -51,7 +54,11 @@ if __name__ == "__main__":
             parser.error("Expected an artifact version or a local coverage benchmark folder")
         if name not in names:
             names.append(name)
-    names = names or available_versions()
+    holdout = output / "benchmark" / args.holdout if args.holdout else None
+    if holdout and not names:
+        names = sorted(p.stem.removesuffix("_large") for p in holdout.glob("v*_large.csv"))
+    if not holdout and not names:
+        names = available_versions()
     if not names:
         parser.error("No complete benchmarks found in output/benchmark")
 
@@ -59,10 +66,10 @@ if __name__ == "__main__":
     tag = "-".join(names) if args.versions else "all"
     folder = output / "compare-versions" / tag
     try:
-        rows = list(compare(names))
+        rows = list(compare(names, holdout=holdout))
     except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))
-    save(folder / "comparison.csv", rows)
+    save(folder / (f"{holdout.name}.csv" if holdout else "comparison.csv"), rows)
 
     # Show the selected arena while keeping all arenas in the CSV.
     if args.collisions:

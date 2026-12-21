@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # bash scripts/eval.sh benchmark VERSION --exp-name g2 --layouts 20 --trace
+# bash scripts/eval.sh holdout VERSION --exp-name g3 --g7 1  # Large 20–69
+# bash scripts/eval.sh holdout 306 --exp-name g3 --g4 --eval-a7 1 --layout 70 --layouts 100
 # Add one of --eval-a1 (share maps), --eval-a2 (reset GRU), --eval-a3 (repeat 16).
 # Or use --eval-a4 8 (reset interval), --eval-a5 0.9 (carry decay), --eval-a6 (scaled repeat).
 # --eval-a7 K caps G1 goal distances in cells, optionally with --eval-a1 or --eval-a4 N.
 # --eval-a8 allows movement along or away from an obstacle at contact.
+# Add one of --eval-a9 (surface), --eval-a10 (waypoint), --eval-a11 (cell nodes).
 # bash scripts/eval.sh trace 307 large 14 stochastic --exp-name g3 --g6 4 --eval-a7 1
+# bash scripts/eval.sh benchmark fs && bash scripts/eval.sh holdout fs
 # bash scripts/eval.sh fs --static-obs
 # python3 scripts/compare_versions.py 253 283
 set -euo pipefail
@@ -24,7 +28,7 @@ case "$command" in
     history) exec python3 -B scripts/eval_metrics.py --history "$@" ;;
     compare) exec python3 -B scripts/compare_versions.py "$@" ;;
     export) exec python3 scripts/export_wandb_runs.py "$@" ;;
-    benchmark) checkpoint=${1:?Supply an artifact version or local run name}; shift ;;
+    benchmark|holdout|label) checkpoint=${1:?Supply an artifact version or local run name}; shift ;;
     trace)
         [[ $# -ge 4 && $2 =~ ^(nano|mini|small|large)$ && $3 =~ ^[0-9]+$ && $4 =~ ^(deterministic|stochastic)$ ]] ||
             { echo "Expected trace VERSION ARENA LAYOUT deterministic|stochastic" >&2; exit 2; }
@@ -38,7 +42,12 @@ case "$command" in
 esac
 
 # Evaluate one checkpoint. A local run uses its training name until it has a version.
-if [[ $checkpoint == coverage-* && $checkpoint =~ ^[[:alnum:]_.-]+$ ]]; then
+modes=2
+if [[ $checkpoint == fs && ( $command == benchmark || $command == holdout ) ]]; then
+    label=fs
+    weights=(--b1)
+    modes=1
+elif [[ $checkpoint == coverage-* && $checkpoint =~ ^[[:alnum:]_.-]+$ ]]; then
     label=$checkpoint
     weights=(--checkpoint "saved_actor/$label/PPO_Runner_Checkpoint_final")
 elif [[ $checkpoint =~ ^v?[0-9]+$ ]]; then
@@ -53,18 +62,30 @@ fi
 ablation=
 goal_limit=
 a8=false
+probe=
 parameter=
 layouts=20
+start=0
+if [[ $command == holdout ]]; then start=20; layouts=50; fi
 flags=()
 extra=()
 interval=
 g7=
 g8=false
+g9=
 while (( $# )); do
+    if [[ $checkpoint == fs && $1 != --layout && $1 != --layouts ]]; then
+        echo "FS accepts only layout options" >&2; exit 2
+    fi
     case $1 in
+        --layout) start=$2; shift ;;
         --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
+        --g9) g9=${2:?Supply d, e, f, g or h}; shift ;;
         --g8) g8=true ;;
         --eval-a8) a8=true ;;
+        --eval-a9|--eval-a10|--eval-a11)
+            [[ -z $probe ]] || { echo "Choose one of A9, A10, A11"; exit 2; }
+            probe=$1 ;;
         --eval-a7)
             goal_limit=${2:?Supply a goal limit in cells}
             [[ $goal_limit =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer" >&2; exit 2; }
@@ -119,6 +140,11 @@ if "$g8"; then
     flags+=(--g8)
     label+="-g8"
 fi
+if [[ -n $g9 ]]; then
+    [[ $g9 =~ ^[d-h]$ ]] || { echo "Expected --g9 d|e|f|g|h" >&2; exit 2; }
+    flags+=(--g9 "$g9")
+    label+="-g9$g9"
+fi
 [[ $layouts =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive layout count" >&2; exit 2; }
 # Keep each evaluation separate from the original checkpoint cache.
 if [[ -n $ablation ]]; then
@@ -140,7 +166,19 @@ if "$a8"; then
     flags+=(--eval-a8)
     label+="-a8"
 fi
+if [[ -n $probe ]]; then
+    flags+=("$probe")
+    label+="-${probe#--eval-}"
+fi
+if [[ $command == label ]]; then echo "$label"; exit 0; fi
 if [[ $command == benchmark ]]; then mkdir -p "output/benchmark/$label"; fi
+if [[ $command == holdout ]]; then
+    [[ $start =~ ^[1-9][0-9]*$ && $start -ge 20 ]] || { echo "Holdout starts at 20 or later" >&2; exit 2; }
+    holdout="output/benchmark/large-$start-$((start + layouts - 1))"
+    mkdir -p "$holdout"
+elif [[ $start != 0 ]]; then
+    echo "--layout is for holdout only" >&2; exit 2
+fi
 if "$trace"; then mkdir -p "output/logs/$label" "output/gifs/$label"; fi
 
 # Use identical arena settings for CSVs and optional GIFs.
@@ -148,6 +186,7 @@ arena() {
     local name=$1 width=$2 height=$3 steps=$4 cell=$5 radius=$6
     shift 6
     if [[ $command == trace && $name != "$trace_arena" ]]; then return 0; fi
+    if [[ $command == holdout && $name != large ]]; then return 0; fi
     local args=(python3 algorithm/visualize_coverage.py --static-obs "${weights[@]}" --environment "$name"
         --coverage-arena "$width" "$height" --coverage-max-steps "$steps"
         --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" "$@")
@@ -155,12 +194,17 @@ arena() {
     # Reuse migrated CSVs even when the filename contains the original pair.
     local files=(output/benchmark/"$label"/*_"$name".csv)
     local csv="output/benchmark/$label/${label}_$name.csv"
+    if [[ $command == holdout ]]; then
+        args+=(--layout "$start")
+        csv="$holdout/${label}_large.csv"
+        files=("$csv")
+    fi
     if [[ $command == trace ]]; then
         # Trace a single case without rerunning or replacing benchmark data.
         args+=(--layout "$trace_layout" --stop-on-coverage)
         name+="-layout-$trace_layout"
     elif [[ -f ${files[0]} ]]; then
-        if [[ ${#files[@]} != 1 || $(wc -l < "${files[0]}") != $((2 * layouts + 1)) ]]; then
+        if [[ ${#files[@]} != 1 || $(wc -l < "${files[0]}") != $((modes * layouts + 1)) ]]; then
             echo "Check the layout count in ${files[0]}" >&2
             exit 1
         fi

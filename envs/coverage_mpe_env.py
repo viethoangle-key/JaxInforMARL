@@ -89,7 +89,15 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                  sensing_radius=2.0, obstacle_density=0.10, min_obstacle_shapes=2,
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
                  stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
-                 global_map_sharing=False, allow_departure=False, **kwargs):
+                 global_map_sharing=False, allow_departure=False, eval_a9=False,
+                 eval_a10=False, eval_a11=False, g9=None, **kwargs):
+        if g9 not in (None, "d", "e", "f", "g", "h"):
+            raise ValueError("Expected G9 variant d, e, f, g or h")
+        self.g9 = g9
+        self.graph_feature_dim = 2 + {"g": 4 * 5, "h": 2}.get(g9, 0)
+        if g9 and (eval_a9 or eval_a11):
+            raise ValueError("G9 cannot be combined with A9 or A11")
+        self.eval_a9, self.eval_a10, self.eval_a11 = eval_a9, eval_a10, eval_a11
         self.allow_departure = allow_departure
         self.debug = debug
         self.stop_at_boundary = stop_at_boundary
@@ -265,12 +273,37 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
 
         return jax.lax.fori_loop(0, self.num_agents, merge, maps)
 
+    def frontier_waypoint(self, state, candidates, distance):
+        # A10: expand through visited cells until the first unvisited layer.
+        start = self.flat_cells(state.entity_positions[:self.num_agents])
+        cells = jnp.arange(self.num_cells)
+        seen = cells == start[:, None]
+        first = jnp.broadcast_to(cells, seen.shape)
+
+        def expand(carry):
+            seen, layer, first = carry
+            active = ~(seen & candidates).any(axis=1, keepdims=True)
+            links = (layer & (state.maps == self.VISITED))[:, :, None] & self.adjacent
+            new = links.any(axis=1) & ~seen & active
+            parent = links.argmax(axis=1)
+            hop = jnp.take_along_axis(first, parent, axis=1)
+            first = jnp.where(new & (parent != start[:, None]), hop, first)
+            return seen | new, new, first
+
+        seen, _, first = jax.lax.while_loop(lambda carry: carry[1].any(), expand, (seen, seen, first))
+        # Break ties by Euclidean distance and steer toward the first cell on the path.
+        targets = seen & candidates
+        goal = jnp.argmin(jnp.where(targets, distance, jnp.inf), axis=1, keepdims=True)
+        return jnp.take_along_axis(first, goal, axis=1), targets.any(axis=1, keepdims=True)
+
     def nearest_unexplored(self, state):
         # Use the same target selection for observations and rewards.
         positions = state.entity_positions[:self.num_agents]
         centers = self.centers.reshape(-1, 2)
         candidates = (state.maps == self.UNSCANNED) | (state.maps == self.SCANNED)
         distance = jnp.linalg.norm(positions[:, None] - centers, axis=-1)
+        if self.eval_a10:
+            return self.frontier_waypoint(state, candidates, distance)
         scores, indices = jax.lax.top_k(jnp.where(candidates, -distance, -jnp.inf), self.N_NEAREST_UNEXPLORED)
         return indices, jnp.isfinite(scores)
 
@@ -289,39 +322,126 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         obs = jnp.concatenate([positions, velocities, goals.reshape(self.num_agents, -1)], axis=-1)
         return {label: obs[i] for i, label in enumerate(self.agent_labels)}
 
+    def cell_nodes(self, state):
+        # Use the same visible cell centers for every geometry, including clipped border cells.
+        centers = self.centers.reshape(-1, 2)
+        offsets = centers[None] - state.entity_positions[:self.num_agents, None]
+        visible = jnp.linalg.norm(offsets, axis=-1) <= self.sensing_radius
+        known = visible & (state.maps != self.UNSCANNED)
+        types = jnp.where(state.maps == self.OBSTACLE, 1,
+                          jnp.where(state.maps == self.SCANNED, 2, 3))
+        types = jnp.where(known, types, 0)
+        size = self.cell_high - self.cell_low
+        if self.g9 == "f":
+            # Keep shared coordinates separate when they belong to different cells.
+            corners = jnp.array([[0, 0], [0, 1], [1, 0], [1, 1]])
+            xy = self.cell_low[:, None] + size[:, None] * corners
+            return xy.reshape(-1, 2), types.repeat(4, axis=1), known.repeat(4, axis=1), None
+
+        if self.g9 == "g":
+            # One vertex per grid intersection. Encode its four incident cells in fixed order.
+            nx, ny = self.grid_shape
+            x = jnp.arange(nx + 1) * self.cell_resolution
+            y = jnp.arange(ny + 1) * self.cell_resolution
+            xy = jnp.stack(jnp.meshgrid(x, y, indexing="ij"), axis=-1).reshape(-1, 2)
+            cells = types.reshape(self.num_agents, nx, ny)
+            padded = jnp.pad(cells, ((0, 0), (1, 1), (1, 1)), constant_values=4)
+            adjacent = jnp.stack([padded[:, i:i+nx+1, j:j+ny+1] for i in (0, 1) for j in (0, 1)], axis=-1)
+            adjacent = adjacent.reshape(self.num_agents, -1, 4)
+            mask = ((adjacent > 0) & (adjacent < 4)).any(axis=-1)
+            features = jax.nn.one_hot(adjacent, 5).reshape(*mask.shape, 20)
+            return jnp.minimum(xy, self.arena), jnp.full(mask.shape, 4), mask, features
+
+        # G9e uses only centers. G9h also supplies the actual half-width and half-height.
+        features = None
+        if self.g9 == "h":
+            features = jnp.broadcast_to(size / (2 * self.cell_resolution), (*known.shape, 2))
+        return centers, types, known, features
+
     def get_graph(self, state):
         # Connect in-range robot and obstacle-cell nodes to each receiving robot.
         positions, velocities = state.entity_positions, state.entity_velocities
+        entity_type = jnp.concatenate([self.agent_entity_type, self.landmark_entity_type])
+        features = None
+        cell_start = None
+        if self.g9 in ("e", "f", "g", "h"):
+            cell_start = self.num_agents
+            # Replace physical obstacle landmarks with local map geometry.
+            xy, types, known, features = self.cell_nodes(state)
+            positions = jnp.concatenate([positions[:self.num_agents], xy])
+            velocities = jnp.concatenate([velocities[:self.num_agents], jnp.zeros_like(xy)])
+            robots = jnp.broadcast_to(self.agent_entity_type, (self.num_agents, self.num_agents))
+            entity_type = jnp.concatenate([robots, types], axis=1)
+        elif self.eval_a11 or self.g9 == "d":
+            # G9d keeps the physical landmarks and adds only locally scanned cells.
+            if self.g9 == "d":
+                cell_start = self.num_entities
+            centers = self.centers.reshape(-1, 2)
+            positions = jnp.concatenate([positions, centers])
+            velocities = jnp.concatenate([velocities, jnp.zeros_like(centers)])
+            entity_type = jnp.concatenate([entity_type, jnp.full((self.num_cells,), 2)])
+        node_count = positions.shape[0]
         relative_xy = positions[None] - positions[:self.num_agents, None]
         relative_velocity = velocities[None] - velocities[:self.num_agents, None]
-        entity_type = jnp.concatenate([self.agent_entity_type, self.landmark_entity_type])
         distances = jnp.linalg.norm(relative_xy, axis=-1)
         visible = distances <= state.agent_visibility_radius[:, None]
+        if self.g9 == "d":
+            known = (distances[:, cell_start:] <= self.sensing_radius) & (state.maps == self.SCANNED)
+        elif self.eval_a11:
+            visible = visible.at[:, self.num_entities:].set(
+                visible[:, self.num_entities:] & (state.maps == self.SCANNED))
+        # A9: preserve center-based visibility, measure features to the physical surface.
+        if self.eval_a9:
+            boxes = self.obstacle_boxes(state)
+            robots = positions[:self.num_agents, None]
+            offsets = jnp.clip(robots, boxes[:, 0], boxes[:, 1]) - robots
+            relative_xy = relative_xy.at[:, self.landmark_indices].set(offsets)
+            distances = jnp.linalg.norm(relative_xy, axis=-1)
         if not self.add_self_edges_to_nodes:
             visible = visible.at[self.agent_indices, self.agent_indices].set(False)
-        receivers, senders = jnp.nonzero(
-            visible, size=self.num_agents * self.num_entities, fill_value=-1)
+        # Only physical entities share one edge list. Each robot adds its own map below.
+        visible = visible[:, :cell_start]
+        receivers, senders = jnp.nonzero(visible, size=visible.size, fill_value=-1)
         edges = jnp.where(receivers >= 0, distances[receivers, senders], 0.0)
         if self.add_self_edges_to_nodes:
-            receivers = jnp.concatenate([self.landmark_indices, receivers])
-            senders = jnp.concatenate([self.landmark_indices, senders])
-            edges = jnp.concatenate([jnp.zeros(self.num_landmarks), edges])
+            static_nodes = jnp.arange(self.num_agents, node_count)
+            receivers = jnp.concatenate([static_nodes, receivers])
+            senders = jnp.concatenate([static_nodes, senders])
+            edges = jnp.concatenate([jnp.zeros_like(static_nodes), edges])
+
+        # Keep unknown cells out of both message passing and the critic's node sum.
+        entity_type = jnp.broadcast_to(entity_type, (self.num_agents, node_count))
+        if cell_start is not None:
+            cell_ids = jnp.arange(cell_start, node_count)
+            entity_type = entity_type.at[:, cell_start:].set(
+                jnp.where(known, entity_type[:, cell_start:], -1))
 
         # G2 scales graph inputs after visibility has been computed in meters.
         if self.normalize_graph:
             relative_xy = relative_xy / self.cell_resolution
             relative_velocity = relative_velocity / self.entity_max_speed[0]
             edges = edges / self.cell_resolution
+            distances = distances / self.cell_resolution
         vectors = jnp.stack([relative_xy, relative_velocity], axis=-2)
-        return {
-            label: GraphsTupleWithAgentIndex(
-                equivariant_nodes=vectors[i, :, None], non_equivariant_nodes=entity_type[:, None, None],
-                edges=edges[:, None], receivers=receivers, senders=senders, globals=None,
-                n_node=jnp.array([self.num_entities]), n_edge=jnp.array([len(edges)]),
+        if features is not None:
+            # Attach cell attributes to both vector channels, leaving robot attributes zero.
+            features = jnp.pad(features, ((0, 0), (self.num_agents, 0), (0, 0)))
+            attributes = jnp.broadcast_to(features[:, :, None], (*vectors.shape[:-1], features.shape[-1]))
+            vectors = jnp.concatenate([vectors, attributes], axis=-1)
+        graphs = {}
+        for i, label in enumerate(self.agent_labels):
+            src, dst, lengths = senders, receivers, edges
+            if cell_start is not None:
+                src = jnp.concatenate([src, jnp.where(known[i], cell_ids, -1)])
+                dst = jnp.concatenate([dst, jnp.where(known[i], i, -1)])
+                lengths = jnp.concatenate([lengths, jnp.where(known[i], distances[i, cell_start:], 0)])
+            graphs[label] = GraphsTupleWithAgentIndex(
+                equivariant_nodes=vectors[i, :, None], non_equivariant_nodes=entity_type[i, :, None, None],
+                edges=lengths[:, None], receivers=dst, senders=src, globals=None,
+                n_node=jnp.array([node_count]), n_edge=jnp.array([len(lengths)]),
                 agent_indices=jnp.asarray(i),
             )
-            for i, label in enumerate(self.agent_labels)
-        }
+        return graphs
 
     @partial(jax.jit, static_argnums=0)
     def reset(self, key, initial_agent_communication_message, initial_entity_position):
