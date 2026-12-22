@@ -126,30 +126,15 @@ def main():
         parser.error("--layout must be nonnegative")
     # Use FS when neither a local checkpoint nor an artifact was requested.
     checkpoint = args.checkpoint
-    if checkpoint is None and args.wandb_artifact:
-        name = args.wandb_artifact.replace("/", "_").replace(":", "_")
-        checkpoint = Path("artifacts") / name
-    if checkpoint is None:
+    fs = checkpoint is None and not args.wandb_artifact
+    if fs:
         ablation = any(value for name, value in vars(args).items() if name.startswith("eval_a"))
         if args.stochastic or args.debug_agents or args.g9 or args.g7 or args.g8 or ablation:
             parser.error("RL evaluation requires --checkpoint or --wandb-artifact")
         def make_fs():
             return FrontierSearch(env).actions
     else:
-        # Restore locally when possible, and download only a missing checkpoint.
-        if not checkpoint.exists():
-            if not args.wandb_artifact:
-                parser.error(f"checkpoint not found: {checkpoint}. Supply --wandb-artifact to download it.")
-            import wandb
-
-            artifact = wandb.Api().artifact(args.wandb_artifact, type="model")
-            checkpoint = Path(artifact.download(root=str(checkpoint.resolve())))
-        if not checkpoint.is_dir():
-            parser.error(f"checkpoint must be a directory: {checkpoint}")
-
-        from orbax.checkpoint import ArrayRestoreArgs, PyTreeCheckpointer
-
-        from algorithm.coverage_ppo import make_actor_policy
+        from algorithm.coverage_ppo import load_actor_params, make_actor_policy
         from config.mappo_config import EnvConfig, EnvKwArgs, MAPPOConfig
 
         kwargs = EnvKwArgs(
@@ -158,14 +143,10 @@ def main():
         )
         config = MAPPOConfig.create(EnvConfig("CoverageMPEEnvironment", kwargs),
                                     network_config=coverage_network_config(args))
-        with PyTreeCheckpointer() as checkpointer:
-            # allow running artifacts trained on both jaxCPU and jaxGPU
-            path = str(checkpoint.resolve())
-            sharding = jax.sharding.SingleDeviceSharding(jax.local_devices()[0])
-            restore_args = jax.tree.map(
-                lambda _: ArrayRestoreArgs(sharding=sharding), checkpointer.metadata(path).item_metadata.tree
-            )
-            params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
+        try:
+            params = load_actor_params(checkpoint, args.wandb_artifact)
+        except FileNotFoundError as error:
+            parser.error(str(error))
 
         # Apply the same intervention to the benchmark and rendered rollouts.
         options = dict(action_seed=args.action_seed, reset_interval=1 if args.eval_a2 else args.eval_a4,
@@ -175,7 +156,6 @@ def main():
     if args.benchmark_csv:
         layouts = range(args.layout, args.layout + args.layouts)
         rows = []
-        fs = checkpoint is None
         for stochastic in ((False,) if fs else (False, True)):
             policy = make_fs if fs else make_actor_policy(config, params, env, stochastic=stochastic, **options)
             for row in evaluate_coverage(env, policy, velocity_control=fs, layouts=layouts):
@@ -190,7 +170,7 @@ def main():
             writer.writerows(rows)
         return
 
-    if checkpoint is None:
+    if fs:
         actions = make_fs()
     else:
         policy = make_actor_policy(config, params, env, stochastic=args.stochastic, debug=args.debug_agents, **options)
@@ -199,7 +179,7 @@ def main():
     # Use the same policy-specific input path as the benchmark.
     @jax.jit
     def step(key, state, action):
-        return env.step_policy(key, state, action, velocity_control=checkpoint is None)
+        return env.step_policy(key, state, action, velocity_control=fs)
 
     # Match the benchmark's layout and motion keys.
     obs, graph, state = jax.jit(env.reset_layout)(jax.random.fold_in(jax.random.PRNGKey(901), args.layout))

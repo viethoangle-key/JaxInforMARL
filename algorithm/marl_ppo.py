@@ -1118,23 +1118,25 @@ def ppo_single_update(
     return UpdateStepRunnerState(runner_state, update_steps), metric
 
 
-def make_train(config: MAPPOConfig, *, env=None, update_callback=None):
+def make_train(config: MAPPOConfig, *, env=None, update_callback=None,
+               actor_lr_scale=1.0, actor_warmup_updates=0):
     if env is None:
         env = make_env_from_config(config)
 
     ppo_config = config.training_config.ppo_config
 
-    def linear_schedule(count):
-        nonlocal config, ppo_config
-        frac = (
-                1.0
-                - (count // (ppo_config.num_minibatches_actors * ppo_config.update_epochs))
-                / config.derived_values.num_updates
-        )
-        return config.training_config.lr * frac
+    steps_per_update = ppo_config.num_minibatches_actors * ppo_config.update_epochs
 
-    def train(rng):
-        nonlocal env, config, ppo_config, linear_schedule
+    def optimizer(lr, updates):
+        def linear_schedule(count):
+            return lr * (1.0 - (count // steps_per_update) / updates)
+
+        return optax.chain(
+            optax.clip_by_global_norm(ppo_config.max_grad_norm),
+            optax.adam(linear_schedule if config.training_config.anneal_lr else lr, eps=1e-5),
+        )
+
+    def train(rng, initial_actor_params=None):
         num_env = config.training_config.num_envs
         # INIT NETWORK
         actor_network = GraphAttentionActorRNN(
@@ -1155,25 +1157,24 @@ def make_train(config: MAPPOConfig, *, env=None, update_callback=None):
             _rng_critic, cr_init_h_state, cr_init_x
         )
 
-        max_grad_norm = ppo_config.max_grad_norm
+        # Check the complete actor tree before starting a run on a different arena.
+        if initial_actor_params is not None:
+            expected, structure = jax.tree.flatten(actor_network_params)
+            restored, restored_structure = jax.tree.flatten(initial_actor_params)
+            if structure != restored_structure or any(
+                x.shape != y.shape or x.dtype != y.dtype for x, y in zip(expected, restored)
+            ):
+                raise ValueError("Initial actor does not match the selected network and observations")
+            actor_network_params = initial_actor_params
+
+        # During critic warmup keep both actor weights and Adam moments unchanged.
         lr = config.training_config.lr
-        if config.training_config.anneal_lr:
-            actor_tx = optax.chain(
-                optax.clip_by_global_norm(max_grad_norm),
-                optax.adam(learning_rate=linear_schedule, eps=1e-5),
-            )
-            critic_tx = optax.chain(
-                optax.clip_by_global_norm(max_grad_norm),
-                optax.adam(learning_rate=linear_schedule, eps=1e-5),
-            )
-        else:
-            actor_tx = optax.chain(
-                optax.clip_by_global_norm(max_grad_norm),
-                optax.adam(lr, eps=1e-5),
-            )
-            critic_tx = optax.chain(
-                optax.clip_by_global_norm(max_grad_norm),
-                optax.adam(lr, eps=1e-5),
+        updates = config.derived_values.num_updates
+        critic_tx = optimizer(lr, updates)
+        actor_tx = optimizer(lr * actor_lr_scale, updates - actor_warmup_updates)
+        if actor_warmup_updates:
+            actor_tx = optax.conditionally_mask(
+                actor_tx, lambda count: count >= actor_warmup_updates * steps_per_update
             )
         actor_train_state = TrainState.create(
             apply_fn=actor_network.apply,

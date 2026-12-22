@@ -90,7 +90,10 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
                  stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
                  global_map_sharing=False, allow_departure=False, eval_a9=False,
-                 eval_a10=False, eval_a11=False, g9=None, **kwargs):
+                 eval_a10=False, eval_a11=False, g9=None, wall_penalty=0.0, **kwargs):
+        if not np.isfinite(wall_penalty) or wall_penalty < 0:
+            raise ValueError("Wall penalty must be finite and nonnegative")
+        self.wall_penalty = wall_penalty
         if g9 not in (None, "d", "e", "f", "g", "h", "i"):
             raise ValueError("Expected G9 variant d, e, f, g, h or i")
         self.g9 = g9
@@ -630,6 +633,9 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         coverage_reward = jnp.where(remaining == 0, self.one_time_death_reward.sum(),
                                     -self.REMAINING_CELL_PENALTY * remaining / self.num_cells)
         rewards = coverage_reward + self.collision_reward_coefficient * obstacle_hits
+        # Include the completion move, ignoring any later motion in the fixed training horizon.
+        if self.wall_penalty:
+            rewards -= self.wall_penalty * (boundary_hits & (state.completion_step < 0))
 
         if self.debug:
             # Keep goal diagnostics separate from the reward.

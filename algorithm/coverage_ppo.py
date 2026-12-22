@@ -2,6 +2,7 @@
 # python3 algorithm/coverage_ppo.py --static-obs --train-only --b1 --g1 --g2 --coverage-updates 976
 import os
 import sys
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -22,6 +23,26 @@ from config.mappo_config import EnvConfig, EnvKwArgs, MAPPOConfig, TrainingConfi
 from envs.coverage_mpe_env import CoverageMPEEnvironment, evaluate_coverage
 from envs.wrapper import LogWrapper, MPEWorldStateWrapper
 from model.actor_critic_rnn import GraphAttentionActorRNN, ScannedRNN
+
+
+def load_actor_params(checkpoint, artifact=None, *, offline=False):
+    # Reuse the evaluation cache, including when switching between CPU and GPU.
+    if checkpoint is None:
+        checkpoint = Path("artifacts") / artifact.replace("/", "_").replace(":", "_")
+    if not checkpoint.exists() and artifact and not offline:
+        model = wandb.Api().artifact(artifact, type="model")
+        checkpoint = Path(model.download(root=str(checkpoint.resolve())))
+    if not checkpoint.is_dir():
+        raise FileNotFoundError(f"Actor checkpoint directory not found: {checkpoint}")
+
+    path = str(checkpoint.resolve())
+    sharding = jax.sharding.SingleDeviceSharding(jax.local_devices()[0])
+    with orbax.checkpoint.PyTreeCheckpointer() as checkpointer:
+        restore_args = jax.tree.map(
+            lambda _: orbax.checkpoint.ArrayRestoreArgs(sharding=sharding),
+            checkpointer.metadata(path).item_metadata.tree,
+        )
+        return checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
 
 
 def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
@@ -78,6 +99,7 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
 def main():
     parser = coverage_parser(__doc__, rl=True)
     parser.add_argument("--run-name", help="name for W&B, the local checkpoint and evaluation CSV")
+    parser.add_argument("--init-actor", help="fine-tune a W&B version or local coverage-* run with a fresh critic")
     parser.add_argument("--wandb-mode", choices=("online", "offline"), default="online",
                         help="use offline to store W&B metrics and artifacts locally without login")
     parser.add_argument("--train-only", action="store_true", help="skip evaluation after saving the checkpoint")
@@ -118,6 +140,23 @@ def main():
     dict_config = config_to_dict(config)
     dict_config["coverage_env"] = env_kwargs
     dict_config["evaluation_scenario"] = "dynamic" if args.dynamic_obs else "static"
+    # Saved coverage checkpoints contain only the actor. Start the critic and both optimizers fresh.
+    initial_actor = None
+    fine_tune = {}
+    if args.init_actor:
+        version = args.init_actor.removeprefix("v")
+        if version.isdecimal():
+            wb = config.wandb_config
+            source = f"{wb.entity}/{wb.project}/PPO_RNN_Runner_State:v{version}"
+            initial_actor = load_actor_params(None, source, offline=args.wandb_mode == "offline")
+        elif args.init_actor.startswith("coverage-") and Path(args.init_actor).name == args.init_actor:
+            source = Path("saved_actor") / args.init_actor / "PPO_Runner_Checkpoint_final"
+            initial_actor = load_actor_params(source)
+        else:
+            parser.error("--init-actor requires a W&B version or local coverage-* run")
+        fine_tune = dict(actor_lr_scale=0.1, actor_warmup_updates=min(10, config.derived_values.num_updates - 1))
+        dict_config["fine_tune"] = dict(init_actor=str(source), **fine_tune)
+
     wandb.init(
         entity=config.wandb_config.entity,
         project=config.wandb_config.project,
@@ -130,8 +169,8 @@ def main():
     if args.timing:
         train_start = perf_counter()
     with jax.disable_jit(False):
-        train_jit = jax.jit(make_train(config, env=env))
-        out = train_jit(rng)
+        train_jit = jax.jit(make_train(config, env=env, **fine_tune))
+        out = train_jit(rng, initial_actor)
         block_until_ready(out)
     if args.timing:
         jax.effects_barrier()
