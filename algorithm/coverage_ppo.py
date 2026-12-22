@@ -25,7 +25,7 @@ from model.actor_critic_rnn import GraphAttentionActorRNN, ScannedRNN
 
 
 def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
-                      reset_interval=None, carry_decay=1.0, action_repeat=1):
+                      reset_interval=None, carry_decay=1.0, action_repeat=1, action_seed=903):
     if reset_interval is None:
         reset_interval = config.network_config.actor_reset_interval
     actor = GraphAttentionActorRNN(env.action_space_for_agent(env.agent_labels[0]).n, config)
@@ -50,7 +50,7 @@ def make_actor_policy(config, params, env, *, stochastic=False, debug=False,
         return action[0], hidden
 
     def reset(layout=0):
-        key = jax.random.fold_in(jax.random.PRNGKey(903), layout)
+        key = jax.random.fold_in(jax.random.PRNGKey(action_seed), layout)
         hidden = ScannedRNN.initialize_carry(env.num_agents, config.network_config.gru_hidden_dim)
 
         # Hold the sampled action between decisions. Physics still runs every step.

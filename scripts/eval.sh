@@ -9,6 +9,8 @@
 # Add one of --eval-a9 (surface), --eval-a10 (waypoint), --eval-a11 (cell nodes).
 # bash scripts/eval.sh trace 307 large 14 stochastic --exp-name g3 --g6 4 --eval-a7 1
 # bash scripts/eval.sh benchmark fs && bash scripts/eval.sh holdout fs
+# --num-agents 4 evaluates RL or FS with four robots in a separate cache.
+# --action-seed changes stochastic sampling only. Seed 903 keeps the original cache.
 # --large-radius 0.005 changes the physical radius only in Large.
 # --eval-a14 keeps Mini resolution and radius on both Mini and Large.
 # bash scripts/eval.sh fs --static-obs
@@ -69,6 +71,8 @@ fixed_grid=false
 large_radius=
 parameter=
 layouts=20
+agents=3
+action_seed=903
 start=0
 if [[ $command == holdout ]]; then start=20; layouts=50; fi
 flags=()
@@ -78,11 +82,13 @@ g7=
 g8=false
 g9=
 while (( $# )); do
-    if [[ $checkpoint == fs && $1 != --layout && $1 != --layouts ]]; then
-        echo "FS accepts only layout options" >&2; exit 2
+    if [[ $checkpoint == fs && $1 != --layout && $1 != --layouts && $1 != --num-agents ]]; then
+        echo "FS accepts only layout and team size options" >&2; exit 2
     fi
     case $1 in
         --layout) start=$2; shift ;;
+        --num-agents) agents=${2:?Supply the team size}; shift ;;
+        --action-seed) action_seed=${2:?Supply a sampling seed}; shift ;;
         --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
         --g9) g9=${2:?Supply d, e, f, g, h or i}; shift ;;
         --g8) g8=true ;;
@@ -186,8 +192,20 @@ if [[ -n $large_radius ]]; then
     [[ $large_radius =~ ^0\.[0-9]*[1-9][0-9]*$ ]] || { echo "Expected a radius such as 0.005" >&2; exit 2; }
     label+="-r$large_radius"
 fi
-if [[ $command == label ]]; then echo "$label"; exit 0; fi
 root=${COVERAGE_BENCHMARK_ROOT:-output/benchmark}
+[[ $action_seed =~ ^(0|[1-9][0-9]{0,9})$ && $action_seed -lt 4294967296 ]] ||
+    { echo "Expected an unsigned 32-bit action seed" >&2; exit 2; }
+if [[ $action_seed != 903 ]]; then
+    flags+=(--action-seed "$action_seed")
+    label+="-action-$action_seed"
+fi
+[[ $agents =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive team size" >&2; exit 2; }
+if [[ $agents != 3 ]]; then
+    flags+=(--num-agents "$agents")
+    label+="-agents-$agents"
+    root+="/agents-$agents"
+fi
+if [[ $command == label ]]; then echo "$label"; exit 0; fi
 if "$fixed_grid"; then
     root+=/a14
     if [[ $command == benchmark && $layouts != 20 ]]; then root+="/layouts-$layouts"; fi

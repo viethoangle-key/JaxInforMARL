@@ -11,10 +11,14 @@ g7=
 g8=false
 g9=
 seed=
+arena=mini
+penalty=5
 wandb_mode=online
 while (( $# )); do
     case $1 in
         --seed) seed=${2:?Supply a training seed} ;;
+        --arena) arena=${2:?Supply mini, half or large} ;;
+        --collision-penalty) penalty=${2:?Supply a positive penalty} ;;
         --g9) g9=${2:?Supply d, e, f, g, h or i} ;;
         --g8) g8=true; shift; continue ;;
         --g7) g7=${2:?Supply a goal limit in cells} ;;
@@ -61,6 +65,17 @@ if [[ -n $g9 ]]; then
     flags+=(--g9 "$g9")
     variant+="-g9$g9"
 fi
+# Keep the Large cell size and robot radius when halving the workspace.
+case $arena in
+    mini)  size=(0.25 0.25); cell=0.05; radius=0.005; horizon=50 ;;
+    half)  size=(2.7 3.0);   cell=0.8;  radius=0.01;  horizon=1000 ;;
+    large) size=(5.4 6.0);   cell=0.8;  radius=0.01;  horizon=2000 ;;
+    *) echo "Expected --arena mini|half|large" >&2; exit 2 ;;
+esac
+[[ $penalty =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive integer penalty" >&2; exit 2; }
+if [[ $arena != mini || $penalty != 5 ]]; then
+    variant+="-$arena-p$penalty"
+fi
 if [[ -n $seed ]]; then
     [[ $seed =~ ^[0-9]+$ ]] || { echo "Expected a nonnegative seed" >&2; exit 2; }
     flags+=(--seed "$seed")
@@ -73,10 +88,10 @@ case ${budget:-} in
     *) echo "Expected --max-steps 2M|4M|8M" >&2; exit 2 ;;
 esac
 
-# Keep the historical Mini settings and refuse to overwrite a checkpoint.
+# Preserve historical Mini names and refuse to overwrite a checkpoint.
 run="coverage-$variant-$budget"
 [[ ! -e saved_actor/$run ]] || { echo "Run already exists: $run" >&2; exit 1; }
 echo "[$(date +%T)] Train $run"
 exec python3 algorithm/coverage_ppo.py --static-obs --train-only --wandb-mode "$wandb_mode" "${flags[@]}" --run-name "$run" \
-    --coverage-arena 0.25 0.25 --coverage-cell-resolution 0.05 \
-    --coverage-robot-radius 0.005 --coverage-max-steps 50 --coverage-updates "$updates"
+    --coverage-arena "${size[@]}" --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" \
+    --coverage-max-steps "$horizon" --collision-penalty "$penalty" --coverage-updates "$updates"

@@ -68,6 +68,8 @@ def print_agents(env, obs, graph, action, details, state, info, decision_step=No
 
 def main():
     parser = coverage_parser(__doc__, rl=True)
+    parser.add_argument("--num-agents", type=positive_int, default=3, help="team size at evaluation only")
+    parser.add_argument("--action-seed", type=int, default=903, help="sampling seed independent of the layout")
     parser.add_argument("--checkpoint", type=Path, help="local checkpoint or download destination")
     parser.add_argument("--wandb-artifact", help="coverage model artifact as ENTITY/PROJECT/ARTIFACT:VERSION")
     parser.add_argument("--layout", type=int, default=0, help="evaluation layout index used to derive the random key")
@@ -93,6 +95,8 @@ def main():
     probe.add_argument("--eval-a10", action="store_true", help="follow the first waypoint to a local frontier")
     probe.add_argument("--eval-a11", action="store_true", help="add scanned unvisited cells to the graph")
     args = parser.parse_args()
+    if not 0 <= args.action_seed < 2**32:
+        parser.error("--action-seed must be an unsigned 32-bit integer")
     if args.g7 and (not args.g1 or args.eval_a7):
         parser.error("--g7 requires --g1 and cannot be combined with --eval-a7")
     if args.eval_a7 and (not args.g1 or any((args.eval_a2, args.eval_a3, args.eval_a5, args.eval_a6))):
@@ -115,7 +119,9 @@ def main():
     repeat = 16 if args.eval_a3 else 1
     if args.eval_a6:
         repeat = max(1, round(args.coverage_cell_resolution / 0.05))
-    env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=args.benchmark_csv is None, **env_kwargs)
+    # Keep the checkpoint's training team size in MAPPOConfig for the G3 embedding table.
+    env = CoverageMPEEnvironment(moving=args.dynamic_obs, debug=args.benchmark_csv is None,
+                                 **dict(env_kwargs, num_agents=args.num_agents))
     if args.layout < 0:
         parser.error("--layout must be nonnegative")
     # Use FS when neither a local checkpoint nor an artifact was requested.
@@ -162,7 +168,7 @@ def main():
             params = checkpointer.restore(path, restore_args=restore_args)["actor_train_params"]
 
         # Apply the same intervention to the benchmark and rendered rollouts.
-        options = dict(reset_interval=1 if args.eval_a2 else args.eval_a4,
+        options = dict(action_seed=args.action_seed, reset_interval=1 if args.eval_a2 else args.eval_a4,
                        carry_decay=args.eval_a5 or 1.0, action_repeat=repeat)
 
     # FS has one deterministic rollout per layout and fresh waypoints at reset.

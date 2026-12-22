@@ -39,7 +39,8 @@ def training(version):
         assert int(row["_step"]) == i
         n = train["num_envs"] * (((i + 1) * rollout) // horizon - (i * rollout) // horizon)
         row["episodes"] = n
-        row["wins"] = round(n * float(row["completion_rate"]))
+        # Long episodes span updates with no terminal metrics.
+        row["wins"] = round(n * float(row["completion_rate"])) if n else 0
 
     # Report the final four windows and the 2M comparison for longer runs.
     ends = sorted({50, 438, 488, 650, 976, 1464, *range(len(rows) - 150, len(rows) + 1, 50)})
@@ -54,7 +55,7 @@ def training(version):
                       planned_updates=planned, logged_updates=len(rows),
                       completion=wins/n, steps=steps/wins if wins else None)
         for key in ("coverage_fraction", "remaining_cells", "episode_collisions"):
-            result[key] = sum(float(r[key]) * r["episodes"] for r in window) / n
+            result[key] = sum(float(r[key]) * r["episodes"] for r in window if r["episodes"]) / n
         for key in ("returns", "total_loss", "entropy", "critic_grad_norm", "explained_variance"):
             result[key] = mean(float(r[key]) for r in window)
         yield result
@@ -145,12 +146,12 @@ def compare_fs(directory):
         print(f"| {label} | {len(times)}/{len(rows)} | {seconds} | {collisions} | {coverage:.1f}% |")
 
 
-def read_runs(version, env, other, suffix="", holdout=None):
+def read_runs(version, env, other, suffix="", holdout=None, root=output / "benchmark"):
     if holdout:
         path = holdout / f"{version}_{env}.csv"
     else:
         # v253 was evaluated three times. Keep each original pairing reproducible.
-        folder = output / "benchmark" / (version + suffix)
+        folder = root / (version + suffix)
         paired = folder / f"with-{other}"
         if paired.is_dir():
             folder = paired
@@ -163,7 +164,7 @@ def read_runs(version, env, other, suffix="", holdout=None):
     # Evaluation variants share the same W&B artifact.
     artifact = version.split("-")[0]
     for row in rows:
-        if version == "fs":
+        if artifact == "fs":
             matches = row["artifact"] == "fs"
         elif version.startswith("coverage-"):
             run = Path(row["artifact"]).parent.name
@@ -176,7 +177,7 @@ def read_runs(version, env, other, suffix="", holdout=None):
     if not runs or len(runs) != len(rows):
         raise ValueError(f"Empty data or duplicate layout/mode: {version} {env}")
     layouts = {i for _, i in runs}
-    modes = ("True",) if version == "fs" else ("True", "False")
+    modes = ("True",) if artifact == "fs" else ("True", "False")
     if runs.keys() != {(mode, i) for i in layouts for mode in modes}:
         raise ValueError(f"Unexpected action modes per layout: {version} {env}")
     return runs

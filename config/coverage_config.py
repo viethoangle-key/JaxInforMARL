@@ -41,6 +41,8 @@ def coverage_parser(description, *, rl=False):
                         metavar=("WIDTH", "HEIGHT"))
     parser.add_argument("--coverage-cell-resolution", type=float, default=0.8)
     parser.add_argument("--coverage-sensing-radius", type=float, default=2.0)
+    parser.add_argument("--collision-penalty", type=positive_int, default=5,
+                        help="reward deducted per obstacle hit")
     parser.add_argument("--coverage-obstacle-density", type=float, default=0.10)
     parser.add_argument("--coverage-min-obstacle-shapes", type=int, default=2)
     return parser
@@ -61,7 +63,7 @@ def coverage_env_kwargs(args):
         allow_departure=getattr(args, "g8", False) or getattr(args, "eval_a8", False),
         **({"g9": args.g9} if getattr(args, "g9", None) else {}),
         normalize_observation=args.g1, normalize_graph=args.g2,
-        agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-5.0,
+        agent_visibility_radius=[2.0], entity_acceleration=5, collision_reward_coefficient=-float(args.collision_penalty),
         arena_width=args.coverage_arena[0], arena_height=args.coverage_arena[1],
         cell_resolution=args.coverage_cell_resolution, sensing_radius=args.coverage_sensing_radius,
         obstacle_density=args.coverage_obstacle_density, min_obstacle_shapes=args.coverage_min_obstacle_shapes,
