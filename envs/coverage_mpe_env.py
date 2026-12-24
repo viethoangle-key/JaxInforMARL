@@ -90,7 +90,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
                  moving=False, agent_previous_obs_stack_size=1, debug=False, robot_radius=0.001,
                  stop_at_boundary=False, normalize_observation=False, normalize_graph=False,
                  global_map_sharing=False, allow_departure=False, eval_a9=False,
-                 eval_a10=False, eval_a11=False, g9=None, wall_penalty=0.0, **kwargs):
+                 eval_a10=False, eval_a11=False, g9=None, wall_penalty=0.0, nearest_unexplored=None, **kwargs):
         if not np.isfinite(wall_penalty) or wall_penalty < 0:
             raise ValueError("Wall penalty must be finite and nonnegative")
         self.wall_penalty = wall_penalty
@@ -131,6 +131,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         self.arena = jnp.asarray(arena)
         self.grid_shape = shape
         self.num_cells = shape[0] * shape[1]
+        self.num_goals = self.N_NEAREST_UNEXPLORED if nearest_unexplored is None else nearest_unexplored
+        if not 1 <= self.num_goals <= self.num_cells:
+            raise ValueError("Goal count must be between 1 and the number of cells")
+        if eval_a10 and self.num_goals != 1:
+            raise ValueError("A10 provides only one waypoint")
         self.cell_resolution = cell_resolution
         self.sensing_radius = sensing_radius
         self.moving = moving
@@ -219,7 +224,7 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         self.entity_radius = jnp.where(self.entity_indices < self.num_agents, self.ROBOT_RADIUS, 0.0)
         self.entity_max_speed = jnp.concatenate([self.entity_max_speed[:self.num_agents], jnp.zeros(obstacle_count)])
         self.is_moveable = self.can_entity_collide = self.entity_indices < self.num_agents
-        self.observation_spaces = {label: Box(-jnp.inf, jnp.inf, (4 + 2 * self.N_NEAREST_UNEXPLORED,))
+        self.observation_spaces = {label: Box(-jnp.inf, jnp.inf, (4 + 2 * self.num_goals,))
                                    for label in self.agent_labels}
 
         # Debug
@@ -332,11 +337,11 @@ class CoverageMPEEnvironment(TargetMPEEnvironment):
         distance = jnp.linalg.norm(positions[:, None] - centers, axis=-1)
         if self.eval_a10:
             return self.frontier_waypoint(state, candidates, distance)
-        scores, indices = jax.lax.top_k(jnp.where(candidates, -distance, -jnp.inf), self.N_NEAREST_UNEXPLORED)
+        scores, indices = jax.lax.top_k(jnp.where(candidates, -distance, -jnp.inf), self.num_goals)
         return indices, jnp.isfinite(scores)
 
     def get_observation(self, state):
-        # Use absolute XY and velocity, with the nearest still-unvisited cell center.
+        # Use absolute XY and velocity, with the nearest unvisited cell centers.
         positions = state.entity_positions[:self.num_agents]
         indices, valid = self.nearest_unexplored(state)
         goals = jnp.where(valid[..., None], self.centers.reshape(-1, 2)[indices], positions[:, None])

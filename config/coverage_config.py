@@ -25,6 +25,8 @@ def coverage_parser(description, *, rl=False):
     parser.add_argument("--g1", action="store_true", help="normalize XY and velocity, express relative goals in cells")
     parser.add_argument("--g2", action="store_true", help="normalize graph positions, velocities and edge distances")
     if rl:
+        parser.add_argument("--nearest-unexplored", type=positive_int, metavar="K",
+                            help="number of nearest unvisited cells in each observation (default 1)")
         parser.add_argument("--g3", action="store_true", help="embed entity types in graph attention")
         memory = parser.add_mutually_exclusive_group()
         memory.add_argument("--g4", action="store_true", help="skip only the actor GRU")
@@ -63,6 +65,7 @@ def coverage_env_kwargs(args):
         num_agents=3, max_steps=args.coverage_max_steps, agent_max_speed=args.coverage_speed,
         robot_radius=args.coverage_robot_radius, stop_at_boundary=args.b1,
         allow_departure=getattr(args, "g8", False) or getattr(args, "eval_a8", False),
+        **({"nearest_unexplored": args.nearest_unexplored} if getattr(args, "nearest_unexplored", None) else {}),
         **({"g9": args.g9} if getattr(args, "g9", None) else {}),
         normalize_observation=args.g1, normalize_graph=args.g2,
         agent_visibility_radius=[args.coverage_sensing_radius], entity_acceleration=5,

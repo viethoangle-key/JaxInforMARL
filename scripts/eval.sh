@@ -2,6 +2,7 @@
 # bash scripts/eval.sh benchmark VERSION --exp-name g2 --layouts 20 --trace
 # bash scripts/eval.sh holdout VERSION --exp-name g3 --g7 1  # Large 20–69
 # bash scripts/eval.sh holdout 306 --exp-name g3 --g4 --eval-a7 1 --layout 70 --layouts 100
+# holdout --arena nano|mini|small|large selects a single arena (default large).
 # Add one of --eval-a1 (share maps), --eval-a2 (reset GRU), --eval-a3 (repeat 16).
 # Or use --eval-a4 8 (reset interval), --eval-a5 0.9 (carry decay), --eval-a6 (scaled repeat).
 # --eval-a7 K caps G1 goal distances in cells, optionally with --eval-a1 or --eval-a4 N.
@@ -11,6 +12,7 @@
 # bash scripts/eval.sh benchmark fs && bash scripts/eval.sh holdout fs
 # --num-agents 4 evaluates RL or FS with four robots in a separate cache.
 # --action-seed changes stochastic sampling only. Seed 903 keeps the original cache.
+# For holdout seeds 904+, use --stochastic-only to reuse seed 903's deterministic rows.
 # --large-radius 0.005 changes the physical radius only in Large.
 # --eval-a14 keeps Mini resolution and radius on both Mini and Large.
 # bash scripts/eval.sh fs --static-obs
@@ -71,8 +73,10 @@ fixed_grid=false
 large_radius=
 parameter=
 layouts=20
+holdout_arena=large
 agents=3
 action_seed=903
+stochastic_only=false
 start=0
 if [[ $command == holdout ]]; then start=20; layouts=50; fi
 flags=()
@@ -82,11 +86,21 @@ g7=
 g8=false
 g9=
 while (( $# )); do
-    if [[ $checkpoint == fs && $1 != --layout && $1 != --layouts && $1 != --num-agents ]]; then
+    if [[ $checkpoint == fs && $1 != --layout && $1 != --layouts && $1 != --num-agents && $1 != --arena ]]; then
         echo "FS accepts only layout and team size options" >&2; exit 2
     fi
     case $1 in
+        --arena)
+            [[ $command == holdout && ${2:-} =~ ^(nano|mini|small|large)$ ]] ||
+                { echo "Use holdout --arena nano|mini|small|large" >&2; exit 2; }
+            holdout_arena=$2; shift ;;
         --layout) start=$2; shift ;;
+        --deterministic-only)
+            [[ $command == holdout ]] || { echo "Use --deterministic-only with holdout" >&2; exit 2; }
+            modes=1 ;;
+        --stochastic-only|--stochastic_only)
+            [[ $command == holdout ]] || { echo "Use --stochastic-only with holdout" >&2; exit 2; }
+            stochastic_only=true ;;
         --num-agents) agents=${2:?Supply the team size}; shift ;;
         --action-seed) action_seed=${2:?Supply a sampling seed}; shift ;;
         --g7) g7=${2:?Supply a goal limit in cells}; shift ;;
@@ -195,6 +209,7 @@ fi
 root=${COVERAGE_BENCHMARK_ROOT:-output/benchmark}
 [[ $action_seed =~ ^(0|[1-9][0-9]{0,9})$ && $action_seed -lt 4294967296 ]] ||
     { echo "Expected an unsigned 32-bit action seed" >&2; exit 2; }
+base_label=$label
 if [[ $action_seed != 903 ]]; then
     flags+=(--action-seed "$action_seed")
     label+="-action-$action_seed"
@@ -203,6 +218,7 @@ fi
 if [[ $agents != 3 ]]; then
     flags+=(--num-agents "$agents")
     label+="-agents-$agents"
+    base_label+="-agents-$agents"
     root+="/agents-$agents"
 fi
 if [[ $command == label ]]; then echo "$label"; exit 0; fi
@@ -212,8 +228,24 @@ if "$fixed_grid"; then
 fi
 if [[ $command == benchmark ]]; then mkdir -p "$root/$label"; fi
 if [[ $command == holdout ]]; then
-    [[ $start =~ ^[1-9][0-9]*$ && $start -ge 20 ]] || { echo "Holdout starts at 20 or later" >&2; exit 2; }
-    holdout="$root/large-$start-$((start + layouts - 1))"
+    [[ $start =~ ^(0|[1-9][0-9]*)$ ]] || { echo "Invalid start layout" >&2; exit 2; }
+    # Reuse D for this exact team and range, or isolate S-only data from paired CSVs.
+    range="$holdout_arena-$start-$((start + layouts - 1))"
+    if "$stochastic_only"; then
+        [[ $modes == 2 ]] || { echo "Choose only one benchmark mode" >&2; exit 2; }
+        flags+=(--stochastic-only)
+        base_csv="$root/$range/${base_label}_$holdout_arena.csv"
+        if [[ -f $base_csv ]]; then
+            flags+=(--reuse-deterministic "$base_csv")
+        else
+            modes=1
+            root+=/stochastic
+        fi
+    elif [[ $modes == 1 && $checkpoint != fs ]]; then
+        root+=/deterministic
+        flags+=(--deterministic-only)
+    fi
+    holdout="$root/$range"
     mkdir -p "$holdout"
 elif [[ $start != 0 ]]; then
     echo "--layout is for holdout only" >&2; exit 2
@@ -226,7 +258,7 @@ arena() {
     shift 6
     if [[ $name == large && -n $large_radius ]]; then radius=$large_radius; fi
     if [[ $command == trace && $name != "$trace_arena" ]]; then return 0; fi
-    if [[ $command == holdout && $name != large ]]; then return 0; fi
+    if [[ $command == holdout && $name != "$holdout_arena" ]]; then return 0; fi
     local args=(python3 algorithm/visualize_coverage.py --static-obs "${weights[@]}" --environment "$name"
         --coverage-arena "$width" "$height" --coverage-max-steps "$steps"
         --coverage-cell-resolution "$cell" --coverage-robot-radius "$radius" "$@")
@@ -236,7 +268,7 @@ arena() {
     local csv="$root/$label/${label}_$name.csv"
     if [[ $command == holdout ]]; then
         args+=(--layout "$start")
-        csv="$holdout/${label}_large.csv"
+        csv="$holdout/${label}_$name.csv"
         files=("$csv")
     fi
     if [[ $command == trace ]]; then

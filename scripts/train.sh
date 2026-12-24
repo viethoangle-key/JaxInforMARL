@@ -16,6 +16,7 @@ penalty=5
 sensing=
 density=
 wall=0
+nearest=
 init_actor=
 wandb_mode=online
 while (( $# )); do
@@ -25,6 +26,7 @@ while (( $# )); do
         --sensing-radius) sensing=${2:?Supply a sensing and communication radius} ;;
         --obstacle-density) density=${2:?Supply an obstacle fraction} ;;
         --wall-penalty) wall=${2:?Supply a nonnegative wall penalty} ;;
+        --nearest-unexplored) nearest=${2:?Supply a goal count} ;;
         --init-actor) init_actor=${2:?Supply a W&B version or local coverage run} ;;
         --collision-penalty) penalty=${2:?Supply a positive penalty} ;;
         --g9) g9=${2:?Supply d, e, f, g, h or i} ;;
@@ -97,6 +99,11 @@ if [[ -n $sensing ]]; then
 fi
 if [[ -n $density ]]; then variant+="-d$density"; fi
 if [[ $wall != 0 ]]; then variant+="-w$wall"; fi
+if [[ -n $nearest ]]; then
+    [[ $nearest =~ ^[1-9][0-9]*$ ]] || { echo "Expected a positive goal count" >&2; exit 2; }
+    flags+=(--nearest-unexplored "$nearest")
+    variant+="-k$nearest"
+fi
 if [[ -n $init_actor ]]; then
     [[ $init_actor =~ ^(v?[0-9]+|coverage-[[:alnum:]_.-]+)$ ]] || { echo "Invalid initial actor" >&2; exit 2; }
     flags+=(--init-actor "$init_actor")

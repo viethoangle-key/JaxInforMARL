@@ -77,6 +77,10 @@ def main():
     parser.add_argument("--stop-on-coverage", action="store_true", help="end the trace at first coverage like the benchmark")
     parser.add_argument("--stochastic", action="store_true", help="sample actions in the RL GIF")
     parser.add_argument("--benchmark-csv", type=Path, help="compare both RL modes without rendering")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--deterministic-only", action="store_true", help="skip stochastic benchmark rollouts")
+    modes.add_argument("--stochastic-only", action="store_true", help="skip deterministic benchmark rollouts")
+    parser.add_argument("--reuse-deterministic", type=Path, help="prepend deterministic rows from a matching CSV")
     parser.add_argument("--layouts", type=int, default=20, help="number of benchmark layouts starting at --layout")
     parser.add_argument("--environment", help="environment label in benchmark CSV")
     parser.add_argument("--frame-stride", type=int, default=20)
@@ -111,7 +115,11 @@ def main():
     if args.layouts < 1:
         parser.error("--layouts must be positive")
     if args.benchmark_csv and (args.debug_agents or args.stochastic):
-        parser.error("--benchmark-csv runs both modes without per-step debug")
+        parser.error("use --stochastic-only for stochastic benchmarks without per-step debug")
+    if args.reuse_deterministic and not args.stochastic_only:
+        parser.error("--reuse-deterministic requires --stochastic-only")
+    if args.stochastic_only and not (args.benchmark_csv and (args.checkpoint or args.wandb_artifact)):
+        parser.error("--stochastic-only requires an RL benchmark")
     env_kwargs = coverage_env_kwargs(args)
     env_kwargs["global_map_sharing"] = args.eval_a1
     env_kwargs.update(eval_a9=args.eval_a9, eval_a10=args.eval_a10, eval_a11=args.eval_a11)
@@ -156,11 +164,26 @@ def main():
     if args.benchmark_csv:
         layouts = range(args.layout, args.layout + args.layouts)
         rows = []
-        for stochastic in ((False,) if fs else (False, True)):
+        artifact = "fs" if fs else args.wandb_artifact or str(checkpoint)
+        environment = args.environment or f"{env.arena[0]}x{env.arena[1]}"
+        if args.reuse_deterministic:
+            with args.reuse_deterministic.open() as handle:
+                rows = [row for row in csv.DictReader(handle) if row["deterministic"] == "True"]
+            if (sorted(int(row["layout"]) for row in rows) != list(layouts)
+                    or any(row["artifact"] != artifact or row["environment"] != environment
+                           or row["scenario"] != ("dynamic" if args.dynamic_obs else "static") for row in rows)):
+                parser.error(f"Deterministic rows do not match this benchmark: {args.reuse_deterministic}")
+
+        # Only execute the requested policies, preserving D then S in paired CSVs.
+        benchmark_modes = (False, True)
+        if fs or args.deterministic_only:
+            benchmark_modes = (False,)
+        elif args.stochastic_only:
+            benchmark_modes = (True,)
+        for stochastic in benchmark_modes:
             policy = make_fs if fs else make_actor_policy(config, params, env, stochastic=stochastic, **options)
             for row in evaluate_coverage(env, policy, velocity_control=fs, layouts=layouts):
-                row.update(artifact="fs" if fs else args.wandb_artifact or str(checkpoint),
-                           environment=args.environment or f"{env.arena[0]}x{env.arena[1]}",
+                row.update(artifact=artifact, environment=environment,
                            deterministic=not stochastic, obstacle_hits=row.pop("collisions"))
                 rows.append(row)
         args.benchmark_csv.parent.mkdir(parents=True, exist_ok=True)
